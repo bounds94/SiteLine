@@ -27,6 +27,14 @@ subscribes to the Street Manager live feed (free, needs DfT registration) and an
 The live requests don't work inside the Claude artifact preview (it blocks outside requests);
 open `index.html` locally instead.
 
+## Clustering
+
+Zoomed out (below neighbourhood level), works are grouped into count bubbles. The coloured ring
+shows the mix: red closures, orange roadworks, blue building work, purple planning. Tap a bubble to zoom in.
+Below city level the bubbles cover all of England, using a summary of counts in `data/rw/index.js`
+(`sum`: [lat, lng, closures, roadworks, building] per ~11 km cell). Planning applications only
+appear in bubbles for areas you've already looked at, because PlanIt is queried per area.
+
 ## Search
 
 Search finds any address, street, place or postcode in the UK:

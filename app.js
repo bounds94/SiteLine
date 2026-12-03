@@ -20,6 +20,7 @@
 
   // ---------- map ----------
   const map = L.map("map", { zoomControl: false, zoomSnap: 0.5 }).setView(DATA.center, DATA.zoom);
+  window.SITELINE_MAP = map; // handy for debugging in the browser console
 
   const baseRoadLayers = [];
   const loadState = { done: false, kb: 0, listeners: [] };
@@ -186,6 +187,7 @@
     }
     layer.on("click", (e) => { L.DomEvent.stopPropagation(e); open(item); });
     item._layer = layer.addTo(layers[item.type]);
+    scheduleClusters();
   }
 
   // ---------- real data sources ----------
@@ -301,6 +303,85 @@
   };
   map.on("zoomend", zoomClass); zoomClass();
 
+  // ---------- clustering ----------
+  // Zoomed out, works are grouped into count bubbles so the map stays readable and fast:
+  //  - below zoom 10: bubbles for the whole of England from the roadworks summary (RW.sum), plus planning already loaded
+  //  - zoom 10 to 13: bubbles built from everything loaded for the area
+  //  - zoom 13 and closer: every line and pin
+  const CLUSTER_BELOW = 13, SUMMARY_BELOW = 10, CELL_PX = 100;
+  const clusterLayer = L.layerGroup().addTo(map);
+  const TYPE_ORDER = ["closure", "roadworks", "construction", "planning"];
+  const PLURAL = { closure: ["road closure", "road closures"], roadworks: ["roadworks", "roadworks"],
+    construction: ["building site", "building sites"], planning: ["planning application", "planning applications"] };
+  let clusterFrame = null;
+  function scheduleClusters() {
+    if (clusterFrame) return;
+    clusterFrame = requestAnimationFrame(() => { clusterFrame = null; drawClusters(); });
+  }
+  const short = (n) => (n >= 10000 ? Math.round(n / 1000) + "k" : n >= 1000 ? (n / 1000).toFixed(1).replace(".0", "") + "k" : String(n));
+
+  function drawClusters() {
+    if (typeof shown === "undefined") return; // still starting up
+    const z = map.getZoom();
+    const clustered = z < CLUSTER_BELOW;
+    // individual items: only when zoomed in, and only the switched-on types
+    Object.entries(layers).forEach(([k, g]) => {
+      const want = !clustered && shown.has(k);
+      if (want && !map.hasLayer(g)) g.addTo(map);
+      if (!want && map.hasLayer(g)) map.removeLayer(g);
+    });
+    clusterLayer.clearLayers();
+    if (!clustered) return;
+
+    const view = map.getBounds().pad(0.3);
+    const cells = new Map();
+    const add = (la, ln, counts) => {
+      if (!view.contains([la, ln])) return;
+      const p = map.project([la, ln], z);
+      const key = Math.floor(p.x / CELL_PX) + "," + Math.floor(p.y / CELL_PX);
+      let c = cells.get(key);
+      if (!c) cells.set(key, (c = { la: 0, ln: 0, n: 0, t: {}, b: L.latLngBounds([]) }));
+      TYPE_ORDER.forEach((k, i) => { const v = counts[i]; if (v && shown.has(k)) { c.t[k] = (c.t[k] || 0) + v; c.n += v; c.la += la * v; c.ln += ln * v; } });
+      c.b.extend([la, ln]);
+    };
+    const useSummary = z < SUMMARY_BELOW && RW && RW.sum;
+    if (useSummary) RW.sum.forEach(([la, ln, cl, rw, bs]) => add(la, ln, [cl, rw, bs, 0]));
+    items.forEach((i) => {
+      if (useSummary && i.type !== "planning") return;
+      const c = centreOf(i);
+      add(c.lat, c.lng, TYPE_ORDER.map((k) => (k === i.type ? 1 : 0)));
+    });
+
+    cells.forEach((c) => {
+      if (!c.n) return;
+      const at = [c.la / c.n, c.ln / c.n];
+      // ring split by type, so you can see at a glance whether it's mostly closures, roadworks, etc.
+      let acc = 0;
+      const stops = TYPE_ORDER.filter((k) => c.t[k]).map((k) => {
+        const col = COLORS[k === "planning" ? "pending" : k], from = acc; acc += (c.t[k] / c.n) * 360;
+        return `${col} ${from}deg ${acc}deg`;
+      }).join(",");
+      const size = Math.round(34 + Math.min(26, Math.log10(c.n) * 10));
+      const label = TYPE_ORDER.filter((k) => c.t[k]).map((k) => `${c.t[k]} ${PLURAL[k][c.t[k] === 1 ? 0 : 1]}`).join(" · ");
+      const m = L.marker(at, {
+        icon: L.divIcon({ className: "", iconSize: [size, size], iconAnchor: [size / 2, size / 2],
+          html: `<div class="cluster" style="width:${size}px;height:${size}px;background:conic-gradient(${stops})"><span>${short(c.n)}</span></div>` }),
+        title: label, keyboard: true, riseOnHover: true
+      });
+      m.bindTooltip(label + (c.t.planning === undefined && z < 12.5 ? "<br><small>Zoom in to see planning applications</small>" : ""), { direction: "top", offset: [0, -size / 2], className: "line-tip" });
+      m.on("click", (e) => {
+        L.DomEvent.stopPropagation(e);
+        // zoom into the group; small groups go straight to street level
+        const target = c.n <= 6 && c.b.isValid() ? Math.max(CLUSTER_BELOW, z + 2) : Math.min(z + 2, CLUSTER_BELOW);
+        if (c.b.isValid() && c.b.getNorthEast().distanceTo(c.b.getSouthWest()) > 50 && target < CLUSTER_BELOW)
+          map.flyToBounds(c.b, { maxZoom: target, padding: [60, 60], duration: 0.6 });
+        else map.flyTo(at, target, { duration: 0.6 });
+      });
+      m.addTo(clusterLayer);
+    });
+  }
+  map.on("zoomend moveend", scheduleClusters);
+
   // ---------- key / filters (collapsible, top right) ----------
   // counts in the filter panel are for the area on screen
   function countInView() {
@@ -376,7 +457,8 @@
     if (open) document.getElementById("results").hidden = true;
   }
   function setLayer(layer, on) {
-    on ? (shown.add(layer), layers[layer].addTo(map)) : (shown.delete(layer), map.removeLayer(layers[layer]));
+    on ? shown.add(layer) : shown.delete(layer);
+    drawClusters();
     fPanel.querySelector(`input[data-layer="${layer}"]`).checked = on;
     renderKey();
   }
@@ -393,6 +475,7 @@
   document.addEventListener("click", () => setFilterOpen(false));
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !fPanel.hidden) { setFilterOpen(false); fBtn.focus(); } });
   renderKey();
+  drawClusters();
 
   // ---------- loading: fetching each data source for the area on screen ----------
   const SOURCES = [
@@ -708,7 +791,7 @@
   let matches = [], active = -1, searchPin = null, searchRing = null, lastPlace = null;
 
   const norm = (t) => t.toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
-  const centreOf = (i) => (i.point ? L.latLng(i.point) : L.polyline(i.line).getBounds().getCenter());
+  const centreOf = (i) => i._c || (i._c = i.point ? L.latLng(i.point) : L.polyline(i.line).getBounds().getCenter());
 
   const local = [
     ...(DATA.places || []).map((p) => ({ name: p.name, meta: p.kind + " · " + DATA.city, at: L.latLng(p.at), r: 750 })),

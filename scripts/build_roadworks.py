@@ -76,6 +76,17 @@ def nice(s):
     return " ".join(w.capitalize() if w.isupper() or w.islower() else w for w in (s or "").split())
 
 
+def summarise(items, cell=(0.1, 0.15)):
+    """Counts per ~11 km cell for the zoomed-out view: [lat, lng, closures, roadworks, building]."""
+    cells = defaultdict(lambda: [0.0, 0.0, 0, 0, 0, 0])
+    for it in items:
+        lat, lng = it["g"][0]
+        c = cells[(math.floor(lat / cell[0]), math.floor(lng / cell[1]))]
+        c[0] += lat; c[1] += lng; c[5] += 1
+        c[{"closure": 2, "roadworks": 3, "construction": 4}[it["k"]]] += 1
+    return [[round(c[0] / c[5], 3), round(c[1] / c[5], 3), c[2], c[3], c[4]] for c in cells.values()]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--today", default=dt.date.today().isoformat())
@@ -177,7 +188,7 @@ def main():
         with open(os.path.join(a.out, key + ".js"), "w") as fh:
             fh.write(f'SITELINE_RW_TILE("{key}",{json.dumps(lst, separators=(",", ":"))});\n')
     index = {"generated": a.today, "months": a.months, "tile": [TILE_LAT, TILE_LNG],
-             "tiles": {k: len(v) for k, v in tiles.items()},
+             "tiles": {k: len(v) for k, v in tiles.items()}, "sum": summarise(items),
              "source": "DfT Street Manager open data archive (Open Government Licence v3.0)"}
     with open(os.path.join(a.out, "index.js"), "w") as fh:
         fh.write("window.SITELINE_RW_INDEX=" + json.dumps(index, separators=(",", ":")) + ";\n")
