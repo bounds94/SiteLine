@@ -49,8 +49,13 @@ geocoder (e.g. OS Places, Mapbox, or self-hosted Photon).
 
 The app uses real OpenStreetMap map tiles, so you can browse anywhere in the UK. If the tiles
 can't load, it falls back to the sketched Sheffield map (`data/sheffield-detail.json`).
-The layers button (top right) switches between Standard (OpenStreetMap), Light (CARTO),
-Satellite (Esri World Imagery) and Terrain (OpenTopoMap). The choice is remembered.
+The layers button (top right) switches between Default (OpenStreetMap with toned-down colours),
+Detailed (OpenStreetMap as-is), Light (Esri Light Gray), Satellite (Esri World Imagery) and Terrain
+(OpenTopoMap). The choice is remembered. Esri basemaps are free for non-commercial use; a commercial
+launch needs an ArcGIS account or a paid tile provider. (CARTO's free tiles now need an API key.)
+
+Opening and closing animations live at the end of `styles.css` ("look & feel"). They switch off for
+people who have "reduce motion" turned on in their device settings.
 
 ## Run it
 

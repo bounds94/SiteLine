@@ -9,6 +9,20 @@
   const daysBetween = (a, b) => Math.round((b - a) / DAY);
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+  // Show / hide with an exit animation. Entry animations are plain CSS (they run when an element appears).
+  const reduceMotion = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const isShown = (el) => !el.hidden && !el.classList.contains("leaving");
+  function setShown(el, on) {
+    if (on) { el.classList.remove("leaving"); el.hidden = false; return; }
+    if (!isShown(el)) return;
+    if (reduceMotion) { el.hidden = true; return; }
+    el.classList.add("leaving");
+    const done = () => { clearTimeout(t); el.removeEventListener("animationend", end); if (el.classList.contains("leaving")) { el.classList.remove("leaving"); el.hidden = true; } };
+    const end = (e) => { if (e.target === el) done(); };
+    const t = setTimeout(done, 400); // in case the animation doesn't run
+    el.addEventListener("animationend", end);
+  }
+
   const COLORS = {
     closure: "#d7263d", roadworks: "#f08a24", construction: "#2b6cb0",
     pending: "#8b5cf6", approved: "#15803d", refused: "#6b7280"
@@ -29,18 +43,27 @@
   // Before launch, switch to a tile provider (MapTiler, Stadia, Protomaps): the public OSM tile
   // server's usage policy does not allow heavy app traffic.
   const OSM = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+  const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/";
   const BASEMAPS = {
-    standard: { label: "Standard", url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", opts: { maxZoom: 19, attribution: OSM } },
-    light: { label: "Light", url: "https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
-      opts: { maxZoom: 20, attribution: OSM + ' &copy; <a href="https://carto.com/attributions">CARTO</a>' } },
-    satellite: { label: "Satellite", url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    // OpenStreetMap with colours toned down (CSS filter), so works stand out
+    soft: { label: "Default", url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", opts: { maxZoom: 19, attribution: OSM, className: "tiles-soft" } },
+    standard: { label: "Detailed", url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", opts: { maxZoom: 19, attribution: OSM } },
+    light: { label: "Light", url: ESRI + "Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+      overlay: ESRI + "Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+      opts: { maxZoom: 19, maxNativeZoom: 16, attribution: "Basemap &copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors" } },
+    satellite: { label: "Satellite", url: ESRI + "World_Imagery/MapServer/tile/{z}/{y}/{x}",
       opts: { maxZoom: 19, maxNativeZoom: 18, attribution: "Imagery &copy; Esri, Maxar, Earthstar Geographics" } },
     terrain: { label: "Terrain", url: "https://tile.opentopomap.org/{z}/{x}/{y}.png",
       opts: { maxZoom: 17, attribution: OSM + ', SRTM | style &copy; <a href="https://opentopomap.org">OpenTopoMap</a>' } }
   };
-  let baseName = "standard";
+  let baseName = "soft";
   try { if (BASEMAPS[localStorage.getItem("siteline-basemap")]) baseName = localStorage.getItem("siteline-basemap"); } catch (e) { /* storage unavailable */ }
-  const makeBase = (name) => L.tileLayer(BASEMAPS[name].url, BASEMAPS[name].opts);
+  let overlay = null;
+  const makeBase = (name) => {
+    const b = BASEMAPS[name];
+    overlay = b.overlay ? L.tileLayer(b.overlay, { ...b.opts, attribution: "", pane: "overlayPane", className: "tiles-labels" }) : null;
+    return L.tileLayer(b.url, b.opts);
+  };
   let tiles = makeBase(baseName);
   let mapDecided = false;
   function useTiles() {
@@ -52,6 +75,7 @@
   function useSketch() {
     if (mapDecided) return; mapDecided = true;
     map.removeLayer(tiles);
+    if (overlay) map.removeLayer(overlay);
     loadState.mode = "sketch";
     if (DATA.schematic) { drawSchematicBasemap(DATA.basemap); loadDetail(); }
     loadState.listeners.forEach((f) => f());
@@ -60,6 +84,7 @@
   tiles.on("tileerror", useSketch);
   setTimeout(useSketch, 5000); // nothing loaded at all: treat as blocked
   tiles.addTo(map);
+  if (overlay) overlay.addTo(map);
 
   // Detailed streets for the city, fetched in the background (e.g. while the welcome screen is up).
   // Streets are rebuilt from postcode points, so they're approximate. Live version: vector map tiles.
@@ -169,10 +194,12 @@
       const base = { color, weight: item.type === "closure" ? 7 : 6, opacity: 0.9, lineCap: "round", renderer: worksRenderer };
       const style = item.type === "roadworks" ? { ...base, dashArray: "2 10" } : base;
       const hit = L.polyline(item.line, { color, weight: 24, opacity: 0, renderer: worksRenderer });
+      // white casing underneath so lines stand out on any map style
+      const casing = L.polyline(item.line, { color: "#fff", weight: base.weight + 4, opacity: 0.85, lineCap: "round", renderer: worksRenderer });
       const line = L.polyline(item.line, style);
-      layer = L.featureGroup([hit, line]);
+      layer = L.featureGroup([hit, casing, line]);
       layer.bindTooltip(() => `${daysLeftText(item)} · ${esc(item.why)}`, { sticky: true, className: "line-tip" });
-      item._highlight = (on) => line.setStyle({ weight: on ? base.weight + 4 : base.weight });
+      item._highlight = (on) => { line.setStyle({ weight: on ? base.weight + 4 : base.weight }); casing.setStyle({ weight: (on ? base.weight + 4 : base.weight) + 4 }); };
     } else if (item.type === "closure" || item.type === "roadworks") {
       // works recorded as a single point
       const dot = L.circleMarker(item.point, { renderer: worksRenderer, radius: 6, color: "#fff", weight: 2, fillColor: color, fillOpacity: 1 });
@@ -182,8 +209,8 @@
     } else {
       const cls = item.type === "planning" ? item.status : "construction";
       const glyph = item.type === "construction" ? "⚒" : item.status === "approved" ? "✓" : item.status === "refused" ? "✕" : "?";
-      layer = L.marker(item.point, { icon: pinIcon(cls + (item.big ? " big" : ""), glyph), title: item.title, keyboard: true });
-      item._highlight = () => {};
+      layer = L.marker(item.point, { icon: pinIcon(cls + (item.big ? " big" : ""), glyph), title: item.title, keyboard: true, riseOnHover: true });
+      item._highlight = (on) => { const el = layer.getElement(); if (el) el.classList.toggle("sel", on); if (on) layer.setZIndexOffset(1000); else layer.setZIndexOffset(0); };
     }
     layer.on("click", (e) => { L.DomEvent.stopPropagation(e); open(item); });
     item._layer = layer.addTo(layers[item.type]);
@@ -313,7 +340,7 @@
   const TYPE_ORDER = ["closure", "roadworks", "construction", "planning"];
   const PLURAL = { closure: ["road closure", "road closures"], roadworks: ["roadworks", "roadworks"],
     construction: ["building site", "building sites"], planning: ["planning application", "planning applications"] };
-  let clusterFrame = null;
+  let clusterFrame = null, prevCells = new Set();
   function scheduleClusters() {
     if (clusterFrame) return;
     clusterFrame = requestAnimationFrame(() => { clusterFrame = null; drawClusters(); });
@@ -331,7 +358,7 @@
       if (!want && map.hasLayer(g)) map.removeLayer(g);
     });
     clusterLayer.clearLayers();
-    if (!clustered) return;
+    if (!clustered) { prevCells = new Set(); return; }
 
     const view = map.getBounds().pad(0.3);
     const cells = new Map();
@@ -352,8 +379,11 @@
       add(c.lat, c.lng, TYPE_ORDER.map((k) => (k === i.type ? 1 : 0)));
     });
 
+    const keyOf = new Map([...cells].map(([k, c]) => [c, k]));
+    const nowCells = new Set();
     cells.forEach((c) => {
       if (!c.n) return;
+      const ck = z + ":" + keyOf.get(c); nowCells.add(ck);
       const at = [c.la / c.n, c.ln / c.n];
       // ring split by type, so you can see at a glance whether it's mostly closures, roadworks, etc.
       let acc = 0;
@@ -365,7 +395,7 @@
       const label = TYPE_ORDER.filter((k) => c.t[k]).map((k) => `${c.t[k]} ${PLURAL[k][c.t[k] === 1 ? 0 : 1]}`).join(" · ");
       const m = L.marker(at, {
         icon: L.divIcon({ className: "", iconSize: [size, size], iconAnchor: [size / 2, size / 2],
-          html: `<div class="cluster" style="width:${size}px;height:${size}px;background:conic-gradient(${stops})"><span>${short(c.n)}</span></div>` }),
+          html: `<div class="cluster${prevCells.has(ck) ? "" : " fresh"}" style="width:${size}px;height:${size}px;background:conic-gradient(${stops})"><span>${short(c.n)}</span></div>` }),
         title: label, keyboard: true, riseOnHover: true
       });
       m.bindTooltip(label + (c.t.planning === undefined && z < 12.5 ? "<br><small>Zoom in to see planning applications</small>" : ""), { direction: "top", offset: [0, -size / 2], className: "line-tip" });
@@ -379,6 +409,7 @@
       });
       m.addTo(clusterLayer);
     });
+    prevCells = nowCells;
   }
   map.on("zoomend moveend", scheduleClusters);
 
@@ -410,19 +441,21 @@
     if (loadState.mode === "sketch") return toast("Map styles need an internet connection to the map servers.");
     if (name === baseName) return;
     map.removeLayer(tiles);
+    if (overlay) map.removeLayer(overlay);
     tiles = makeBase(name).addTo(map);
+    if (overlay) overlay.addTo(map);
     baseName = name;
     try { localStorage.setItem("siteline-basemap", name); } catch (e) { /* storage unavailable */ }
     map.getContainer().classList.toggle("sat", name === "satellite");
     lPanel.querySelectorAll(".style-opt").forEach((b) => b.setAttribute("aria-pressed", b.dataset.base === name));
   }
   map.getContainer().classList.toggle("sat", baseName === "satellite");
-  const setLayersOpen = (on) => { lPanel.hidden = !on; lBtn.setAttribute("aria-expanded", on); };
-  lBtn.addEventListener("click", (e) => { e.stopPropagation(); setLayersOpen(lPanel.hidden); });
+  const setLayersOpen = (on) => { setShown(lPanel, on); lBtn.setAttribute("aria-expanded", on); };
+  lBtn.addEventListener("click", (e) => { e.stopPropagation(); setLayersOpen(!isShown(lPanel)); });
   lPanel.addEventListener("click", (e) => { e.stopPropagation(); const b = e.target.closest("[data-base]"); if (b) { setBase(b.dataset.base); setLayersOpen(false); } });
   document.addEventListener("click", () => setLayersOpen(false));
   map.on("click", () => setLayersOpen(false));
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !lPanel.hidden) { setLayersOpen(false); lBtn.focus(); } });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && isShown(lPanel)) { setLayersOpen(false); lBtn.focus(); } });
   const keyStrip = document.getElementById("keystrip");
   const fBtn = document.getElementById("filter-btn");
   const fPanel = document.getElementById("filter-panel");
@@ -452,9 +485,9 @@
     fBtn.setAttribute("aria-label", hidden ? `Filter: ${shown.size} of ${KEY_ROWS.length} shown` : "Filter what's shown");
   }
   function setFilterOpen(open) {
-    fPanel.hidden = !open;
+    setShown(fPanel, open);
     fBtn.setAttribute("aria-expanded", open);
-    if (open) document.getElementById("results").hidden = true;
+    if (open) setShown(document.getElementById("results"), false);
   }
   function setLayer(layer, on) {
     on ? shown.add(layer) : shown.delete(layer);
@@ -463,7 +496,7 @@
     renderKey();
   }
 
-  fBtn.addEventListener("click", (e) => { e.stopPropagation(); setFilterOpen(fPanel.hidden); });
+  fBtn.addEventListener("click", (e) => { e.stopPropagation(); setFilterOpen(!isShown(fPanel)); });
   keyStrip.addEventListener("click", (e) => { e.stopPropagation(); setFilterOpen(true); });
   fPanel.addEventListener("click", (e) => e.stopPropagation());
   fPanel.addEventListener("change", (e) => {
@@ -473,7 +506,7 @@
   fPanel.querySelector(".key-all").addEventListener("click", () => KEY_ROWS.forEach((r) => setLayer(r.layer, true)));
   map.on("click", () => setFilterOpen(false));
   document.addEventListener("click", () => setFilterOpen(false));
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !fPanel.hidden) { setFilterOpen(false); fBtn.focus(); } });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && isShown(fPanel)) { setFilterOpen(false); fBtn.focus(); } });
   renderKey();
   drawClusters();
 
@@ -511,7 +544,7 @@
       li.querySelector(".ld-state").innerHTML = '<span class="spinner small" aria-hidden="true"></span>';
       li.querySelector(".ld-count").textContent = "";
     });
-    loader.hidden = false;
+    setShown(loader, true);
     const b = boundsOf(get());
     return Promise.all(SOURCES.map((src) => src.load(b).then((r) => r, (err) => { console.warn(src.id, err); return "fail"; }).then((r) => {
       if (token !== checkToken) return 0;
@@ -530,7 +563,7 @@
       loader.querySelector(".ld-head .spinner").hidden = true;
       const anyFail = SOURCES.some((src) => failed[src.id]);
       loader.querySelector(".ld-title").textContent = (anyFail ? "Some sources couldn't be reached" : "✓ Up to date") + (total ? ` · ${total} found` : "");
-      setTimeout(() => { if (token === checkToken) loader.hidden = true; }, anyFail ? 4000 : 1600);
+      setTimeout(() => { if (token === checkToken) setShown(loader, false); }, anyFail ? 4000 : 1600);
       return total;
     });
   }
@@ -695,7 +728,8 @@
     selected = item;
     item._highlight(true);
     body.innerHTML = render(item);
-    panel.hidden = false;
+    if (isShown(panel)) { body.classList.remove("swap"); void body.offsetWidth; body.classList.add("swap"); } // new content: quick cross-fade
+    setShown(panel, true);
     document.body.classList.add("panel-open");
     map.invalidateSize();
     // on phones the bottom sheet covers the lower part of the map: move the item into the visible top part
@@ -710,7 +744,7 @@
   function close() {
     if (selected) selected._highlight(false);
     selected = null;
-    panel.hidden = true;
+    setShown(panel, false);
     document.body.classList.remove("panel-open");
     map.invalidateSize();
   }
@@ -721,8 +755,8 @@
 
   function toast(msg, ms) {
     const t = document.getElementById("toast");
-    t.textContent = msg; t.hidden = false;
-    clearTimeout(toast.timer); toast.timer = setTimeout(() => (t.hidden = true), ms || 4000);
+    t.textContent = msg; setShown(t, true);
+    clearTimeout(toast.timer); toast.timer = setTimeout(() => setShown(t, false), ms || 4000);
   }
 
   // ---------- near me ----------
@@ -752,7 +786,7 @@
     nextBtn.textContent = n === steps.length - 1 ? "Open the map" : "Next";
     if (n > 0) nextBtn.focus();
   }
-  function openIntro() { intro.hidden = false; showStep(0); }
+  function openIntro() { setShown(intro, true); showStep(0); }
   const introLoad = document.getElementById("intro-load");
   const showLoad = () => {
     introLoad.textContent = loadState.mode === "tiles" ? "✓ Map of the whole UK ready"
@@ -764,7 +798,7 @@
   };
   loadState.listeners.push(showLoad); showLoad();
   function closeIntro() {
-    intro.hidden = true;
+    setShown(intro, false);
     try { localStorage.setItem("siteline-intro-seen", "1"); } catch (e) { /* storage unavailable */ }
   }
 
@@ -774,7 +808,7 @@
     if (a && a.dataset.intro === "next") return step < steps.length - 1 ? showStep(step + 1) : closeIntro();
     if (e.target === intro) closeIntro();
   });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !intro.hidden) closeIntro(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && isShown(intro)) closeIntro(); });
   document.getElementById("help").addEventListener("click", openIntro);
 
   let seen = false;
@@ -961,7 +995,7 @@
   function renderResults() {
     const t = norm(q.value);
     clearBtn.hidden = !q.value;
-    if (!t) { results.hidden = true; return; }
+    if (!t) { setShown(results, false); return; }
     matches = allMatches(q.value);
     active = matches.length ? 0 : -1;
     const busy = remote.busy && t.length >= 3;
@@ -971,11 +1005,11 @@
              <span class="r-name">${esc(m.name)}</span><span class="r-meta">${esc(m.meta)}</span></li>`).join("")
       : busy ? "" : `<li class="r-empty">${remote.failed ? "Address search isn't reachable right now. Try a postcode or town." : "No match. Try a full postcode (S11 8YL), an address, a street or a town."}</li>`) +
       (busy ? `<li class="r-empty r-busy"><span class="spinner small" aria-hidden="true"></span> Searching addresses…</li>` : "");
-    results.hidden = false;
+    setShown(results, true);
   }
 
   function choose(m) {
-    results.hidden = true;
+    setShown(results, false);
     q.value = m.name; clearBtn.hidden = false;
     q.blur();
     if (searchPin) map.removeLayer(searchPin);
@@ -1006,22 +1040,22 @@
   }
 
   function clearSearch() {
-    q.value = ""; clearBtn.hidden = true; results.hidden = true;
+    q.value = ""; clearBtn.hidden = true; setShown(results, false);
     if (searchPin) map.removeLayer(searchPin), (searchPin = null);
     if (searchRing) map.removeLayer(searchRing), (searchRing = null);
     q.focus();
   }
 
-  q.addEventListener("input", () => { fPanel.hidden = true; submitWaiting = false; scheduleRemote(); renderResults(); });
+  q.addEventListener("input", () => { setShown(fPanel, false); submitWaiting = false; scheduleRemote(); renderResults(); });
   q.addEventListener("focus", () => { if (q.value) renderResults(); });
   q.addEventListener("keydown", (e) => {
-    if (results.hidden || !matches.length) return;
+    if (!isShown(results) || !matches.length) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       active = (active + (e.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length;
       results.querySelectorAll("li").forEach((li, i) => li.setAttribute("aria-selected", i === active));
       q.setAttribute("aria-activedescendant", "r" + active);
-    } else if (e.key === "Escape") { results.hidden = true; }
+    } else if (e.key === "Escape") { setShown(results, false); }
   });
   form.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -1036,7 +1070,7 @@
     if (li) choose(matches[+li.dataset.i]);
   });
   clearBtn.addEventListener("click", clearSearch);
-  document.addEventListener("click", (e) => { if (!form.contains(e.target)) results.hidden = true; });
+  document.addEventListener("click", (e) => { if (!form.contains(e.target)) setShown(results, false); });
 
   // ---------- email alerts ----------
   // Demo: nothing is sent. Sign-ups are kept in this browser only.
@@ -1071,10 +1105,10 @@
     areaErr.hidden = emailErr.hidden = true;
     aForm.hidden = false; done.hidden = true;
     renderMine();
-    dlg.hidden = false;
+    setShown(dlg, true);
     (aArea.value ? aEmail : aArea).focus();
   }
-  function closeAlerts() { dlg.hidden = true; if (lastFocus) lastFocus.focus(); }
+  function closeAlerts() { setShown(dlg, false); if (lastFocus) lastFocus.focus(); }
 
   aArea.addEventListener("input", () => (pendingPoint = null));
 
@@ -1120,7 +1154,7 @@
     if (rm) { const list = loadAlerts(); list.splice(+rm.dataset.remove, 1); saveAlerts(list); return renderMine(); }
     if (e.target.closest('[data-alerts="close"]') || e.target === dlg) closeAlerts();
   });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !dlg.hidden) closeAlerts(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && isShown(dlg)) closeAlerts(); });
   document.getElementById("alert-fab").addEventListener("click", () => openAlerts());
 
   // "Alert me" buttons inside the detail panel use the same sign-up, centred on that item
