@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SiteLine – what's being built near you</title>
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=8">
 </head>
 <body>
   <header class="topbar">
@@ -81,6 +81,7 @@
       </section>
 
       <p id="intro-load" class="intro-load" aria-live="polite"></p>
+      <p class="version">Version 8 · updated 3 Dec 2026</p>
       <div class="intro-foot">
         <div class="dots" aria-hidden="true"><span class="on"></span><span></span></div>
         <button class="intro-next" data-intro="next">Next</button>
@@ -142,6 +143,18 @@
     </div>
   </div>
 
+  <!-- "Light" map style: brings out parks and green spaces (Esri's grey map has them only as a faint tint) -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <filter id="greens" color-interpolation-filters="sRGB">
+      <feColorMatrix in="SourceGraphic" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 30 -30 0 0" result="green"/>
+      <feColorMatrix in="SourceGraphic" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1.8 3.6 0.6 0 -4.32" result="light"/>
+      <feComposite in="green" in2="light" operator="arithmetic" k1="1" k2="0" k3="0" k4="0" result="mask"/>
+      <feFlood flood-color="#c2e0b8" result="tint"/>
+      <feComposite in="tint" in2="mask" operator="in" result="parks"/>
+      <feMerge><feMergeNode in="SourceGraphic"/><feMergeNode in="parks"/></feMerge>
+    </filter>
+  </svg>
+
   <div id="toast" class="toast" role="status" hidden></div>
 
   <footer id="ad" class="ad-banner" aria-label="Advertisement">
@@ -150,8 +163,8 @@
   </footer>
 
   <script src="vendor/leaflet/leaflet.js"></script>
-  <script src="data/sheffield-demo.js"></script>
-  <script src="data/rw/index.js"></script>
-  <script src="app.js"></script>
+  <script src="data/sheffield-demo.js?v=8"></script>
+  <script src="data/rw/index.js?v=8"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>

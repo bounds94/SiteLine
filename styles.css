@@ -381,7 +381,7 @@ body.panel-open .loader { display: none; }
 .style-sw { width: 64px; height: 46px; border-radius: 7px; display: block; box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); }
 .sw-soft { background: linear-gradient(135deg, transparent 44%, #fde7b3 44% 52%, transparent 52%), linear-gradient(45deg, transparent 58%, #fff 58% 64%, transparent 64%), radial-gradient(circle at 25% 75%, #cfe8c6 0 18%, transparent 19%), #f3f1ec; }
 .sw-standard { background: linear-gradient(135deg, transparent 44%, #f8b26a 44% 52%, transparent 52%), linear-gradient(45deg, transparent 58%, #fff 58% 64%, transparent 64%), #f2efe9; }
-.sw-light { background: linear-gradient(135deg, transparent 44%, #fff 44% 52%, transparent 52%), linear-gradient(45deg, transparent 58%, #fff 58% 64%, transparent 64%), #e9eaec; }
+.sw-light { background: radial-gradient(circle at 26% 74%, #c2e0b8 0 17%, transparent 18%), linear-gradient(135deg, transparent 44%, #fff 44% 52%, transparent 52%), linear-gradient(45deg, transparent 58%, #fff 58% 64%, transparent 64%), #e9eaec; }
 .sw-satellite { background: radial-gradient(circle at 30% 40%, #5d7048 0 18%, transparent 19%), radial-gradient(circle at 70% 65%, #7b7461 0 22%, transparent 23%), linear-gradient(135deg, transparent 46%, #b8b2a4 46% 51%, transparent 51%), #3f5233; }
 .sw-terrain { background: repeating-radial-gradient(circle at 60% 70%, #d9e7c9 0 6px, #c6d6b0 6px 7px), #d9e7c9; }
 body.panel-open .layers-btn, body.panel-open .layers-panel { display: none; }
@@ -516,3 +516,10 @@ body.panel-open .layers-btn, body.panel-open .layers-panel { display: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0s !important; transition-duration: .01ms !important; }
 }
+
+.tiles-greens { filter: url(#greens); }
+.version { margin: 10px 0 0; font-size: 11.5px; color: #9aa0a8; text-align: center; }
+.ld-retry { margin-left: 6px; border: none; border-radius: 6px; background: #fff3e0; color: #9a4b00; font: inherit; font-size: 12px;
+  font-weight: 700; padding: 3px 8px; cursor: pointer; transition: transform .14s var(--spring); }
+.ld-retry:active { transform: scale(.92); }
+.ld-count { display: flex; align-items: center; }

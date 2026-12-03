@@ -50,7 +50,7 @@
     standard: { label: "Detailed", url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", opts: { maxZoom: 19, attribution: OSM } },
     light: { label: "Light", url: ESRI + "Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
       overlay: ESRI + "Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
-      opts: { maxZoom: 19, maxNativeZoom: 16, attribution: "Basemap &copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors" } },
+      opts: { maxZoom: 19, maxNativeZoom: 16, className: "tiles-greens", attribution: "Basemap &copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors" } },
     satellite: { label: "Satellite", url: ESRI + "World_Imagery/MapServer/tile/{z}/{y}/{x}",
       opts: { maxZoom: 19, maxNativeZoom: 18, attribution: "Imagery &copy; Esri, Maxar, Earthstar Geographics" } },
     terrain: { label: "Terrain", url: "https://tile.opentopomap.org/{z}/{x}/{y}.png",
@@ -307,18 +307,36 @@
   const planCovered = (b) => planFetched.some((f) => f.contains(b));
   // big areas would return thousands of applications: only fetch for a town-sized view
   const planAllowed = (b) => b.getNorth() - b.getSouth() < 0.2 && b.getEast() - b.getWest() < 0.4;
-  function loadPlanning(b) {
-    if (planCovered(b)) return Promise.resolve();
-    const q = b.pad(0.25);
-    const bbox = [q.getWest(), q.getSouth(), q.getEast(), q.getNorth()].map((n) => n.toFixed(4)).join(",");
-    const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 30000);
-    return fetch(`${PLANIT}?bbox=${bbox}&recent=90&pg_sz=500&compress=on`, { signal: ctl.signal })
-      .then((r) => { if (!r.ok) throw new Error("PlanIt " + r.status); return r.json(); })
-      .then((d) => {
+  // One request at a time, snapped to a grid so nearby views reuse results. On failure: one quick retry,
+  // then a short pause before trying again automatically (PlanIt is a free service with rate limits).
+  let planQueue = Promise.resolve(), planPauseUntil = 0;
+  const snap = (n, step, up) => (up ? Math.ceil(n / step) : Math.floor(n / step)) * step;
+  function fetchPlanIt(bbox) {
+    const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 25000);
+    return fetch(`${PLANIT}?bbox=${bbox}&recent=90&pg_sz=500&compress=on`, { signal: ctl.signal, cache: "default" })
+      .then((r) => {
         clearTimeout(timer);
-        (d.records || []).forEach((a) => { const it = fromPlanIt(a); if (it) addItem(it); });
-        planFetched.push(q);
-      });
+        if (!r.ok) { const e = new Error("PlanIt " + r.status); e.reason = r.status === 429 || r.status >= 500 ? "busy" : "error"; throw e; }
+        return r.json();
+      }, (err) => { clearTimeout(timer); const e = new Error(String(err)); e.reason = err.name === "AbortError" ? "slow" : "offline"; throw e; });
+  }
+  function loadPlanning(b) {
+    const run = () => {
+      if (planCovered(b)) return Promise.resolve();
+      const p = b.pad(0.25);
+      const q = L.latLngBounds([snap(p.getSouth(), 0.02), snap(p.getWest(), 0.03)], [snap(p.getNorth(), 0.02, true), snap(p.getEast(), 0.03, true)]);
+      const bbox = [q.getWest(), q.getSouth(), q.getEast(), q.getNorth()].map((n) => n.toFixed(3)).join(",");
+      return fetchPlanIt(bbox)
+        .catch((e) => (e.reason === "slow" ? Promise.reject(e) : new Promise((res) => setTimeout(res, 1500)).then(() => fetchPlanIt(bbox))))
+        .then((d) => {
+          (d.records || []).forEach((a) => { const it = fromPlanIt(a); if (it) addItem(it); });
+          planFetched.push(q);
+          planPauseUntil = 0;
+        }, (e) => { planPauseUntil = Date.now() + 20000; throw e; });
+    };
+    const next = planQueue.then(run, run);
+    planQueue = next.catch(() => {});
+    return next;
   }
 
   // street names only when zoomed in, so labels don't pile up
@@ -335,7 +353,7 @@
   //  - below zoom 10: bubbles for the whole of England from the roadworks summary (RW.sum), plus planning already loaded
   //  - zoom 10 to 13: bubbles built from everything loaded for the area
   //  - zoom 13 and closer: every line and pin
-  const CLUSTER_BELOW = 13, SUMMARY_BELOW = 10, CELL_PX = 100;
+  const CLUSTER_BELOW = 14, SUMMARY_BELOW = 10, CELL_PX = 100;
   const clusterLayer = L.layerGroup().addTo(map);
   const TYPE_ORDER = ["closure", "roadworks", "construction", "planning"];
   const PLURAL = { closure: ["road closure", "road closures"], roadworks: ["roadworks", "roadworks"],
@@ -513,7 +531,7 @@
   // ---------- loading: fetching each data source for the area on screen ----------
   const SOURCES = [
     { id: "planning", types: ["planning"], label: "Planning applications", from: "Council planning portals, via PlanIt",
-      load: (b) => (planAllowed(b) ? loadPlanning(b) : Promise.resolve("zoom")), needs: (b) => planAllowed(b) && !planCovered(b) },
+      load: (b) => (planAllowed(b) ? loadPlanning(b) : Promise.resolve("zoom")), needs: (b) => planAllowed(b) && !planCovered(b) && Date.now() > planPauseUntil },
     { id: "roads", types: ["closure", "roadworks"], label: "Roadworks & road closures", from: "DfT Street Manager permits (England)",
       load: loadRoadworks, needs: rwNeeds },
     { id: "sites", types: ["construction"], label: "Building work", from: "Scaffolding, hoarding & crane licences (Street Manager)",
@@ -546,14 +564,15 @@
     });
     setShown(loader, true);
     const b = boundsOf(get());
-    return Promise.all(SOURCES.map((src) => src.load(b).then((r) => r, (err) => { console.warn(src.id, err); return "fail"; }).then((r) => {
+    return Promise.all(SOURCES.map((src) => src.load(b).then((r) => r, (err) => { console.warn(src.id, err); src.why = err.reason; return "fail"; }).then((r) => {
       if (token !== checkToken) return 0;
       const li = loader.querySelector(`li[data-src="${src.id}"]`);
       const n = r === "fail" || r === "zoom" || r === "nocover" ? 0 : allItems().filter((i) => src.types.includes(i.type) && inArea(i)).length;
       failed[src.id] = r === "fail";
       li.classList.add(r === "fail" ? "bad" : "ok");
       li.querySelector(".ld-state").textContent = r === "fail" ? "!" : "✓";
-      li.querySelector(".ld-count").textContent = r === "fail" ? "couldn't connect" : r === "zoom" ? "zoom in to see" : r === "nocover" ? "England only" : n ? n + " found" : "none here";
+      const why = { busy: "busy, try again", slow: "too slow, try again", offline: "couldn't connect" }[src.why] || "couldn't connect";
+      li.querySelector(".ld-count").innerHTML = r === "fail" ? `${why} <button type="button" class="ld-retry">Retry</button>` : esc(r === "zoom" ? "zoom in to see" : r === "nocover" ? "England only" : n ? n + " found" : "none here");
       return n;
     }))).then((ns) => {
       if (token !== checkToken) return null;
@@ -563,10 +582,17 @@
       loader.querySelector(".ld-head .spinner").hidden = true;
       const anyFail = SOURCES.some((src) => failed[src.id]);
       loader.querySelector(".ld-title").textContent = (anyFail ? "Some sources couldn't be reached" : "✓ Up to date") + (total ? ` · ${total} found` : "");
-      setTimeout(() => { if (token === checkToken) setShown(loader, false); }, anyFail ? 4000 : 1600);
+      setTimeout(() => { if (token === checkToken && !loader.matches(":hover")) setShown(loader, false); }, anyFail ? 9000 : 1600);
       return total;
     });
   }
+
+  loader.addEventListener("click", (e) => {
+    if (!e.target.closest(".ld-retry")) return;
+    e.stopPropagation();
+    planPauseUntil = 0;
+    runCheck(() => map.getBounds(), "Trying again");
+  });
 
   // Load more as the map moves. Only shows the loader when something new has to be fetched.
   let busySearch = false, moveTimer = null;
