@@ -1,0 +1,937 @@
+(function () {
+  "use strict";
+
+  const DATA = window.SITELINE_DEMO;
+  const DAY = 86400000;
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const dateAt = (offset) => new Date(today.getTime() + offset * DAY);
+  const fmt = (d) => d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+  const daysBetween = (a, b) => Math.round((b - a) / DAY);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  const COLORS = {
+    closure: "#d7263d", roadworks: "#f08a24", construction: "#2b6cb0",
+    pending: "#8b5cf6", approved: "#15803d", refused: "#6b7280"
+  };
+  const LABELS = {
+    closure: "Road closure", roadworks: "Roadworks", construction: "Building site",
+    pending: "Planning – awaiting decision", approved: "Planning – approved", refused: "Planning – refused"
+  };
+
+  // ---------- map ----------
+  const map = L.map("map", { zoomControl: false, zoomSnap: 0.5 }).setView(DATA.center, DATA.zoom);
+
+  const baseRoadLayers = [];
+  const loadState = { done: false, kb: 0, listeners: [] };
+  // Real map first: OpenStreetMap tiles cover the whole country. If they can't load (e.g. inside a
+  // page viewer that blocks outside images), fall back to the sketched city map.
+  // Before launch, switch to a tile provider (MapTiler, Stadia, Protomaps): the public OSM tile
+  // server's usage policy does not allow heavy app traffic.
+  const tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+  });
+  let mapDecided = false;
+  function useTiles() {
+    if (mapDecided) return; mapDecided = true;
+    loadState.mode = "tiles"; loadState.done = true;
+    map.getContainer().classList.add("real-map");
+    loadState.listeners.forEach((f) => f());
+  }
+  function useSketch() {
+    if (mapDecided) return; mapDecided = true;
+    map.removeLayer(tiles);
+    loadState.mode = "sketch";
+    if (DATA.schematic) { drawSchematicBasemap(DATA.basemap); loadDetail(); }
+    loadState.listeners.forEach((f) => f());
+  }
+  tiles.on("tileload", useTiles);
+  tiles.on("tileerror", useSketch);
+  setTimeout(useSketch, 5000); // nothing loaded at all: treat as blocked
+  tiles.addTo(map);
+
+  // Detailed streets for the city, fetched in the background (e.g. while the welcome screen is up).
+  // Streets are rebuilt from postcode points, so they're approximate. Live version: vector map tiles.
+  function loadDetail() {
+    if (!DATA.detailUrl) return;
+    fetch(DATA.detailUrl).then(async (res) => {
+      const reader = res.body && res.body.getReader ? res.body.getReader() : null;
+      let text = "";
+      if (reader) {
+        const dec = new TextDecoder(); let got = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          got += value.length; text += dec.decode(value, { stream: true });
+          loadState.kb = Math.round(got / 1024); loadState.listeners.forEach((f) => f());
+        }
+      } else text = await res.text();
+      const parsed = JSON.parse(text);
+      loadState.bbox = parsed.bbox;
+      drawDetail(parsed);
+      if (typeof ukReady !== "undefined" && ukReady) addDistrictLabels();
+      loadState.done = true; loadState.listeners.forEach((f) => f());
+    }).catch(() => { loadState.failed = true; loadState.listeners.forEach((f) => f()); });
+  }
+
+  let detailLabels = null, detailNames = [], detailRoadNames = [];
+  function drawDetail(d) {
+    const canvas = L.canvas({ pane: "base", padding: 0.3 });
+    const opts = { renderer: canvas, interactive: false, lineCap: "round", lineJoin: "round" };
+    // swap the hand-drawn roads for the traced ones; keep rivers, parks and area names
+    baseRoadLayers.forEach((l) => map.removeLayer(l));
+    // built-up areas: a soft patch under every postcode (each postcode is roughly 15 homes)
+    d.dots.forEach((pt) => L.circle(pt, { ...opts, radius: 70, stroke: false, fillColor: "#e6e0d5", fillOpacity: 0.9 }).addTo(map));
+    d.roads.forEach(([, ln]) => L.polyline(ln, { ...opts, color: "#dcc78f", weight: 7 }).addTo(map));
+    d.roads.forEach(([, ln]) => L.polyline(ln, { ...opts, color: "#fff3d1", weight: 5 }).addTo(map));
+    detailNames = d.labels;
+    detailRoadNames = d.roads.map(([name, ln]) => [name, ...ln[Math.floor(ln.length / 2)]]);
+    detailLabels = L.layerGroup().addTo(map);
+    map.on("moveend zoomend", labelStreets); labelStreets();
+  }
+  // names: main roads from zoom 14, every street from zoom 16, only those in view
+  function labelStreets() {
+    if (!detailLabels) return;
+    detailLabels.clearLayers();
+    const z = map.getZoom(); if (z < 14) return;
+    const b = map.getBounds().pad(0.05);
+    const add = (name, la, ln, cls) => L.marker([la, ln], { pane: "base", interactive: false, keyboard: false,
+      icon: L.divIcon({ className: "map-label " + cls, html: esc(name), iconSize: null }) }).addTo(detailLabels);
+    const majors = new Set();
+    detailRoadNames.forEach(([n, la, ln]) => { if (b.contains([la, ln]) && !majors.has(n)) { majors.add(n); add(n, la, ln, "road-label major"); } });
+    if (z >= 15.5) {
+      let k = 0;
+      for (const [n, la, ln] of detailNames) if (!majors.has(n) && b.contains([la, ln]) && k++ < 150) add(n, la, ln, "road-label");
+    }
+  }
+
+  // Hand-drawn simplified base map, used where map tiles can't load.
+  function drawSchematicBasemap(b) {
+    map.attributionControl.addAttribution("Simplified base map – not to scale");
+    const base = map.createPane("base"); base.style.zIndex = 250;
+    const opts = { pane: "base", interactive: false };
+    b.parks.forEach((p) => L.polygon(p.ring, { ...opts, color: "#c7e6c1", weight: 1, fillColor: "#d8efd3", fillOpacity: 1 }).addTo(map));
+    b.rivers.forEach((r) => L.polyline(r.line, { ...opts, color: "#a9cfee", weight: 7, opacity: 1, lineCap: "round", lineJoin: "round" }).addTo(map));
+    b.roads.forEach((r) => {
+      const w = r.major ? 11 : 7;
+      baseRoadLayers.push(L.polyline(r.line, { ...opts, color: "#d3d7de", weight: w + 2, lineCap: "round", lineJoin: "round" }).addTo(map));
+      baseRoadLayers.push(L.polyline(r.line, { ...opts, color: r.major ? "#fff3d1" : "#ffffff", weight: w, lineCap: "round", lineJoin: "round",
+        dashArray: r.pedestrian ? "1 6" : null }).addTo(map));
+    });
+    const label = (text, at, cls) => L.marker(at, { pane: "base", interactive: false, keyboard: false,
+      icon: L.divIcon({ className: "map-label " + cls, html: esc(text), iconSize: null }) }).addTo(map);
+    b.roads.forEach((r) => {
+      const mid = r.line[Math.floor(r.line.length / 2)];
+      baseRoadLayers.push(label(r.name, mid, "road-label"));
+    });
+    b.rivers.forEach((r) => label(r.name, r.line[Math.floor(r.line.length / 3)], "water-label"));
+    b.labels.forEach((l) => label(l.text, l.at, l.big ? "area-label big" : l.small ? "area-label small" : "area-label"));
+  }
+
+  const layers = {
+    closure: L.layerGroup().addTo(map),
+    roadworks: L.layerGroup().addTo(map),
+    construction: L.layerGroup().addTo(map),
+    planning: L.layerGroup().addTo(map)
+  };
+
+  function pinIcon(cls, glyph) {
+    const n = /big/.test(cls) ? 32 : 24;
+    return L.divIcon({
+      className: "", iconSize: [n, n], iconAnchor: [n / 2, n / 2],
+      html: `<div class="pin ${cls}">${glyph}</div>`
+    });
+  }
+
+  let selected = null;
+  const items = new Map(); // id -> item, everything loaded so far
+  const allItems = () => [...items.values()];
+  const worksRenderer = L.canvas({ padding: 0.3, tolerance: 6 });
+
+  // Turn an item into map shapes. Lines: wide invisible line underneath makes thin lines easy to tap.
+  function addItem(item) {
+    if (items.has(item.id)) return;
+    items.set(item.id, item);
+    let layer;
+    const color = COLORS[item.type];
+    if (item.line) {
+      const base = { color, weight: item.type === "closure" ? 7 : 6, opacity: 0.9, lineCap: "round", renderer: worksRenderer };
+      const style = item.type === "roadworks" ? { ...base, dashArray: "2 10" } : base;
+      const hit = L.polyline(item.line, { color, weight: 24, opacity: 0, renderer: worksRenderer });
+      const line = L.polyline(item.line, style);
+      layer = L.featureGroup([hit, line]);
+      layer.bindTooltip(() => `${daysLeftText(item)} · ${esc(item.why)}`, { sticky: true, className: "line-tip" });
+      item._highlight = (on) => line.setStyle({ weight: on ? base.weight + 4 : base.weight });
+    } else if (item.type === "closure" || item.type === "roadworks") {
+      // works recorded as a single point
+      const dot = L.circleMarker(item.point, { renderer: worksRenderer, radius: 6, color: "#fff", weight: 2, fillColor: color, fillOpacity: 1 });
+      layer = L.featureGroup([L.circleMarker(item.point, { renderer: worksRenderer, radius: 13, opacity: 0, fillOpacity: 0 }), dot]);
+      layer.bindTooltip(() => `${daysLeftText(item)} · ${esc(item.why)}`, { className: "line-tip" });
+      item._highlight = (on) => dot.setRadius(on ? 9 : 6);
+    } else {
+      const cls = item.type === "planning" ? item.status : "construction";
+      const glyph = item.type === "construction" ? "⚒" : item.status === "approved" ? "✓" : item.status === "refused" ? "✕" : "?";
+      layer = L.marker(item.point, { icon: pinIcon(cls + (item.big ? " big" : ""), glyph), title: item.title, keyboard: true });
+      item._highlight = () => {};
+    }
+    layer.on("click", (e) => { L.DomEvent.stopPropagation(e); open(item); });
+    item._layer = layer.addTo(layers[item.type]);
+  }
+
+  // ---------- real data sources ----------
+  const dayOf = (iso) => { if (!iso) return null; const d = new Date(iso.slice(0, 10) + "T00:00:00"); return isNaN(d) ? null : d; };
+  const offset = (iso) => { const d = dayOf(iso); return d ? daysBetween(today, d) : null; };
+  const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  const lower = (s) => (s ? s.charAt(0).toLowerCase() + s.slice(1) : "");
+  const CATEGORY = {
+    major: "Major works (more than 10 days, or needs a road closure or traffic lights)",
+    standard: "Standard works (4–10 days)", minor: "Minor works (up to 3 days)",
+    "immediate - urgent": "Urgent works", "immediate - emergency": "Emergency works", hs2_highway: "HS2 works"
+  };
+
+  // 1) Roadworks, closures and building activity (scaffolding, hoardings, cranes):
+  //    DfT Street Manager open data, pre-processed into tiles by scripts/build_roadworks.py.
+  const RW = window.SITELINE_RW_INDEX || null;
+  const rwLoaded = new Map(); // tile key -> Promise
+  window.SITELINE_RW_TILE = (key, list) => {
+    list.forEach((r) => addItem(fromStreetManager(r)));
+    const done = rwLoaded.get(key); if (done && done.resolve) done.resolve(list.length);
+  };
+  function fromStreetManager(r) {
+    const place = [r.street, r.town].filter(Boolean).join(", ");
+    const g = r.g.length > 1 ? { line: r.g } : { point: r.g[0] };
+    const base = { id: r.id, type: r.k, ref: r.ref, startOffset: offset(r.start), endOffset: offset(r.end), real: true, ...g };
+    if (r.k === "construction") {
+      return { ...base, title: r.act + " · " + place, why: r.act + (r.desc ? " – " + r.desc : ""),
+        plain: `A licence from ${r.auth || "the council"} for ${lower(r.act)} on ${r.street || "this street"}` +
+          `${r.loc ? " (" + r.loc.toLowerCase() + ")" : ""}. Usually part of building or repair work on the property next to it.`,
+        stage: r.act, who: null, hours: null, licence: r.ref, auth: r.auth, tm: r.tm };
+    }
+    const cat = CATEGORY[(r.cat || "").toLowerCase()] || r.cat;
+    return { ...base, title: place || "Roadworks", why: r.act || "Street works",
+      plain: `${r.who || "A utility or the council"} has a permit for ${lower(r.act || "works")} on ${r.street || "this street"}` +
+        `${r.loc ? " (" + r.loc.toLowerCase() + ")" : ""}. ` +
+        (r.status === "in_progress" ? "Work has started." : r.start <= todayIso ? "It was due to start on " + fmt(dayOf(r.start)) + "." : "Work is planned."),
+      who: r.who, tm: r.tm, cat, auth: r.auth, status: r.status };
+  }
+  const tileKey = (la, ln) => Math.floor(la / RW.tile[0]) + "_" + Math.floor(ln / RW.tile[1]);
+  function rwTilesFor(b) {
+    if (!RW) return [];
+    const out = [];
+    for (let la = Math.floor(b.getSouth() / RW.tile[0]); la <= Math.floor(b.getNorth() / RW.tile[0]); la++)
+      for (let ln = Math.floor(b.getWest() / RW.tile[1]); ln <= Math.floor(b.getEast() / RW.tile[1]); ln++)
+        if (RW.tiles[la + "_" + ln]) out.push(la + "_" + ln);
+    return out;
+  }
+  function loadRoadworks(b) {
+    if (!RW) return Promise.reject(new Error("no roadworks index"));
+    if (!rwTilesFor(b).length) return Promise.resolve("nocover");
+    return Promise.all(rwTilesFor(b).map((key) => {
+      if (rwLoaded.has(key)) return rwLoaded.get(key);
+      let resolve, reject;
+      const pr = new Promise((res, rej) => { resolve = res; reject = rej; });
+      pr.resolve = resolve; rwLoaded.set(key, pr);
+      const sc = document.createElement("script");
+      sc.src = "data/rw/" + key + ".js"; sc.async = true;
+      sc.onerror = () => { rwLoaded.delete(key); reject(new Error("tile " + key)); };
+      document.body.appendChild(sc);
+      return pr;
+    }));
+  }
+  const rwNeeds = (b) => rwTilesFor(b).some((k) => !rwLoaded.has(k));
+
+  // 2) Planning applications: PlanIt (planit.org.uk), which collects every council's planning
+  //    portal across the UK. Called live from the browser for the area on screen.
+  const PLANIT = "https://www.planit.org.uk/api/applics/json";
+  const planFetched = []; // bounds already fetched
+  const PLAN_STATE = { Undecided: "pending", Referred: "pending", Unresolved: "pending", Permitted: "approved", Conditions: "approved", Rejected: "refused" };
+  function fromPlanIt(a) {
+    const o = a.other_fields || {};
+    const status = PLAN_STATE[a.app_state];
+    const c = a.location && a.location.coordinates;
+    if (!status || !c) return null;
+    const addr = (a.address || "").replace(/\s+/g, " ").trim();
+    const short = addr.replace(new RegExp("\\s*,?\\s*" + (a.postcode || "@@") + "\\s*$"), "").replace(new RegExp(",?\\s*(" + (a.area_name || "@@") + "|England)\\s*$", "i"), "");
+    const received = o.date_received || a.start_date;
+    const decided = a.decided_date || o.decision_date;
+    const expires = o.permission_expires_date || (decided ? new Date(dayOf(decided).getTime() + 3 * 365 * DAY).toISOString() : null);
+    return {
+      id: "pl-" + a.name, type: "planning", status, real: true, point: [c[1], c[0]],
+      title: short || a.uid, ref: a.uid, why: o.application_type || a.app_type || "Planning application",
+      plain: a.description || "", council: a.area_name, ward: o.ward_name, decision: o.decision,
+      receivedOffset: offset(received), commentsCloseOffset: offset(o.comment_date || o.consultation_end_date || o.site_notice_end_date),
+      decisionOffset: offset(o.target_decision_date), decidedOffset: offset(decided), expiresOffset: offset(expires),
+      big: a.app_size === "Large" || a.app_size === "Medium", dwellings: o.n_dwellings,
+      url: a.url, docsUrl: o.docs_url, commentUrl: o.comment_url, planitUrl: a.link
+    };
+  }
+  const planCovered = (b) => planFetched.some((f) => f.contains(b));
+  // big areas would return thousands of applications: only fetch for a town-sized view
+  const planAllowed = (b) => b.getNorth() - b.getSouth() < 0.2 && b.getEast() - b.getWest() < 0.4;
+  function loadPlanning(b) {
+    if (planCovered(b)) return Promise.resolve();
+    const q = b.pad(0.25);
+    const bbox = [q.getWest(), q.getSouth(), q.getEast(), q.getNorth()].map((n) => n.toFixed(4)).join(",");
+    const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 30000);
+    return fetch(`${PLANIT}?bbox=${bbox}&recent=90&pg_sz=500&compress=on`, { signal: ctl.signal })
+      .then((r) => { if (!r.ok) throw new Error("PlanIt " + r.status); return r.json(); })
+      .then((d) => {
+        clearTimeout(timer);
+        (d.records || []).forEach((a) => { const it = fromPlanIt(a); if (it) addItem(it); });
+        planFetched.push(q);
+      });
+  }
+
+  // street names only when zoomed in, so labels don't pile up
+  const zoomClass = () => {
+    const el = map.getContainer();
+    el.classList.toggle("z-roads", map.getZoom() >= 15);
+    el.classList.toggle("z-areas", map.getZoom() >= 13.5);
+    el.classList.toggle("z-close", map.getZoom() >= 15.5);
+  };
+  map.on("zoomend", zoomClass); zoomClass();
+
+  // ---------- key / filters (collapsible, top right) ----------
+  // counts in the filter panel are for the area on screen
+  function countInView() {
+    const b = map.getBounds(), c = {};
+    items.forEach((i) => { if (b.contains(centreOf(i))) c[i.type] = (c[i.type] || 0) + 1; });
+    KEY_ROWS.forEach((r) => { const el = fPanel.querySelector(`input[data-layer="${r.layer}"] ~ .key-count`); if (el) el.textContent = c[r.layer] || 0; });
+  }
+  const KEY_ROWS = [
+    { layer: "closure", label: "Road closures", short: "Closures", sw: "sw-closure" },
+    { layer: "roadworks", label: "Roadworks", short: "Roadworks", sw: "sw-roadworks" },
+    { layer: "construction", label: "Building sites", short: "Building", sw: "sw-construction" },
+    { layer: "planning", label: "Planning applications", short: "Planning", sw: "sw-planning" }
+  ];
+  const shown = new Set(KEY_ROWS.map((r) => r.layer));
+
+  // Key: one slim strip under the search bar, listing only what's switched on.
+  // Filter: icon button inside the search bar.
+  L.control.zoom({ position: "topright" }).addTo(map);
+  const keyStrip = document.getElementById("keystrip");
+  const fBtn = document.getElementById("filter-btn");
+  const fPanel = document.getElementById("filter-panel");
+  fPanel.innerHTML = `
+    <p class="key-head">Show on map</p>
+    ${KEY_ROWS.map((r) => `
+      <label class="key-row">
+        <input type="checkbox" data-layer="${r.layer}" checked>
+        <i class="sw ${r.sw}"></i>
+        <span class="key-label">${r.label}</span>
+        <b class="key-count">0</b>
+      </label>`).join("")}
+    <p class="key-sub">Planning pins:
+      <span><i class="dot" style="background:${COLORS.pending}"></i>awaiting decision</span>
+      <span><i class="dot" style="background:${COLORS.approved}"></i>approved</span>
+      <span><i class="dot" style="background:${COLORS.refused}"></i>refused</span></p>
+    <button class="key-all" type="button">Show everything</button>`;
+
+  function renderKey() {
+    const rows = KEY_ROWS.filter((r) => shown.has(r.layer));
+    keyStrip.innerHTML = rows.length
+      ? rows.map((r) => `<li><i class="sw ${r.sw}"></i>${r.short}</li>`).join("")
+      : `<li class="none">Nothing shown – use the filter</li>`;
+    const hidden = KEY_ROWS.length - shown.size;
+    fBtn.querySelector(".f-badge").textContent = hidden ? shown.size : "";
+    fBtn.classList.toggle("filtered", hidden > 0);
+    fBtn.setAttribute("aria-label", hidden ? `Filter: ${shown.size} of ${KEY_ROWS.length} shown` : "Filter what's shown");
+  }
+  function setFilterOpen(open) {
+    fPanel.hidden = !open;
+    fBtn.setAttribute("aria-expanded", open);
+    if (open) document.getElementById("results").hidden = true;
+  }
+  function setLayer(layer, on) {
+    on ? (shown.add(layer), layers[layer].addTo(map)) : (shown.delete(layer), map.removeLayer(layers[layer]));
+    fPanel.querySelector(`input[data-layer="${layer}"]`).checked = on;
+    renderKey();
+  }
+
+  fBtn.addEventListener("click", (e) => { e.stopPropagation(); setFilterOpen(fPanel.hidden); });
+  keyStrip.addEventListener("click", (e) => { e.stopPropagation(); setFilterOpen(true); });
+  fPanel.addEventListener("click", (e) => e.stopPropagation());
+  fPanel.addEventListener("change", (e) => {
+    const cb = e.target.closest("input[data-layer]");
+    if (cb) setLayer(cb.dataset.layer, cb.checked);
+  });
+  fPanel.querySelector(".key-all").addEventListener("click", () => KEY_ROWS.forEach((r) => setLayer(r.layer, true)));
+  map.on("click", () => setFilterOpen(false));
+  document.addEventListener("click", () => setFilterOpen(false));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !fPanel.hidden) { setFilterOpen(false); fBtn.focus(); } });
+  renderKey();
+
+  // ---------- loading: fetching each data source for the area on screen ----------
+  const SOURCES = [
+    { id: "planning", types: ["planning"], label: "Planning applications", from: "Council planning portals, via PlanIt",
+      load: (b) => (planAllowed(b) ? loadPlanning(b) : Promise.resolve("zoom")), needs: (b) => planAllowed(b) && !planCovered(b) },
+    { id: "roads", types: ["closure", "roadworks"], label: "Roadworks & road closures", from: "DfT Street Manager permits (England)",
+      load: loadRoadworks, needs: rwNeeds },
+    { id: "sites", types: ["construction"], label: "Building work", from: "Scaffolding, hoarding & crane licences (Street Manager)",
+      load: loadRoadworks, needs: rwNeeds }
+  ];
+  const loader = document.getElementById("loader");
+  loader.innerHTML = `
+    <div class="ld-head"><span class="spinner" aria-hidden="true"></span><span class="ld-title">Searching for works in this area</span></div>
+    <ul class="ld-list">${SOURCES.map((src) => `
+      <li data-src="${src.id}"><span class="ld-state"><span class="spinner small" aria-hidden="true"></span></span>
+        <span class="ld-text"><b>${src.label}</b><small>${src.from}</small></span><span class="ld-count"></span></li>`).join("")}
+    </ul>`;
+  let checkToken = 0;
+  const failed = {};
+
+  // area: L.LatLngBounds, { at, radius }, or a function returning one of those (measured when each source finishes).
+  // Resolves with the number of items found in the area, or null if a newer check took over.
+  function runCheck(area, title) {
+    const token = ++checkToken;
+    const get = () => (typeof area === "function" ? area() : area);
+    const boundsOf = (a) => (a.at ? a.at.toBounds(a.radius * 2) : a);
+    const inArea = (i) => { const a = get(); return a.at ? centreOf(i).distanceTo(a.at) <= a.radius : a.contains(centreOf(i)); };
+    loader.querySelector(".ld-title").textContent = title || "Searching for works in this area";
+    loader.querySelector(".ld-head .spinner").hidden = false;
+    loader.classList.remove("done");
+    loader.querySelectorAll("li").forEach((li) => {
+      li.classList.remove("ok", "bad");
+      li.querySelector(".ld-state").innerHTML = '<span class="spinner small" aria-hidden="true"></span>';
+      li.querySelector(".ld-count").textContent = "";
+    });
+    loader.hidden = false;
+    const b = boundsOf(get());
+    return Promise.all(SOURCES.map((src) => src.load(b).then((r) => r, (err) => { console.warn(src.id, err); return "fail"; }).then((r) => {
+      if (token !== checkToken) return 0;
+      const li = loader.querySelector(`li[data-src="${src.id}"]`);
+      const n = r === "fail" || r === "zoom" || r === "nocover" ? 0 : allItems().filter((i) => src.types.includes(i.type) && inArea(i)).length;
+      failed[src.id] = r === "fail";
+      li.classList.add(r === "fail" ? "bad" : "ok");
+      li.querySelector(".ld-state").textContent = r === "fail" ? "!" : "✓";
+      li.querySelector(".ld-count").textContent = r === "fail" ? "couldn't connect" : r === "zoom" ? "zoom in to see" : r === "nocover" ? "England only" : n ? n + " found" : "none here";
+      return n;
+    }))).then((ns) => {
+      if (token !== checkToken) return null;
+      const total = ns.reduce((x, y) => x + y, 0);
+      countInView();
+      loader.classList.add("done");
+      loader.querySelector(".ld-head .spinner").hidden = true;
+      const anyFail = SOURCES.some((src) => failed[src.id]);
+      loader.querySelector(".ld-title").textContent = (anyFail ? "Some sources couldn't be reached" : "✓ Up to date") + (total ? ` · ${total} found` : "");
+      setTimeout(() => { if (token === checkToken) loader.hidden = true; }, anyFail ? 4000 : 1600);
+      return total;
+    });
+  }
+
+  // Load more as the map moves. Only shows the loader when something new has to be fetched.
+  let busySearch = false, moveTimer = null;
+  map.on("moveend", () => {
+    countInView();
+    if (busySearch) return;
+    clearTimeout(moveTimer);
+    moveTimer = setTimeout(() => {
+      const b = map.getBounds();
+      if (map.getZoom() < 10) return;
+      if (SOURCES.some((src) => src.needs(b))) runCheck(() => map.getBounds());
+    }, 500);
+  });
+  // first load: starts straight away, behind the welcome screen
+  runCheck(() => map.getBounds());
+
+  // ---------- detail panel ----------
+  const panel = document.getElementById("panel");
+  const body = document.getElementById("panel-body");
+
+  function daysLeftText(item) {
+    if (item.startOffset > 0) return `Starts in ${item.startOffset} day${item.startOffset === 1 ? "" : "s"}`;
+    const left = item.endOffset;
+    if (left <= 0) return "Due to finish today";
+    return `${left} day${left === 1 ? "" : "s"} left`;
+  }
+
+  function progressBlock(item, color) {
+    const start = dateAt(item.startOffset), end = dateAt(item.endOffset);
+    if (item.startOffset > 0) {
+      const n = item.startOffset;
+      return `
+      <div class="countdown" style="--c:${color}"><span class="big">${n}</span><span class="unit">${n === 1 ? "day" : "days"} until it starts</span></div>
+      <div class="bar-labels"><span>Starts ${fmt(start)}</span><span>ends ${fmt(end)} (${Math.max(1, daysBetween(start, end))} days)</span></div>`;
+    }
+    const total = Math.max(1, daysBetween(start, end));
+    const done = Math.min(total, Math.max(0, daysBetween(start, today)));
+    const pct = Math.round((done / total) * 100);
+    const left = daysBetween(today, end);
+    const big = left > 90 ? `${Math.round(left / 30.4)}` : `${Math.max(0, left)}`;
+    const unit = left > 90 ? "months left (approx.)" : left === 1 ? "day left" : "days left";
+    return `
+      <div class="countdown" style="--c:${color}"><span class="big">${big}</span><span class="unit">${unit}</span></div>
+      <div class="bar" style="--c:${color}" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>
+      <div class="bar-labels"><span>Started ${fmt(start)}</span><span>${pct}% · ends ${fmt(end)}</span></div>`;
+  }
+
+  // "More info" links: the item's own official records first, then general pages for this kind of item
+  function moreInfo(item) {
+    const kind = item.type === "closure" ? "roadworks" : item.type;
+    const own = [];
+    if (item.url) own.push({ label: "Application on the council website", url: item.url, note: (item.council || "Council") + " planning record " + item.ref });
+    if (item.docsUrl) own.push({ label: "Plans and documents", url: item.docsUrl, note: "Drawings, forms and reports submitted with it" });
+    if (item.planitUrl) own.push({ label: "PlanIt record", url: item.planitUrl, note: "Summary and history from planit.org.uk" });
+    if (item.line || item.point) {
+      const c = centreOf(item);
+      if (item.type !== "planning") own.push({ label: "See it on OpenStreetMap", url: `https://www.openstreetmap.org/?mlat=${c.lat.toFixed(5)}&mlon=${c.lng.toFixed(5)}#map=18/${c.lat.toFixed(5)}/${c.lng.toFixed(5)}`, note: "Exact location" });
+    }
+    const links = [...own, ...((DATA.links || {})[kind] || [])];
+    if (!links.length) return "";
+    return `
+      <section class="more">
+        <h3>More info</h3>
+        <ul>${links.map((l) => `
+          <li><a href="${esc(l.url)}" target="_blank" rel="noopener">
+            <span class="more-label">${esc(l.label)} <span aria-hidden="true">↗</span></span>
+            <span class="more-note">${esc(l.note)}</span></a></li>`).join("")}
+        </ul>
+        <p class="more-demo">${item.type === "planning" ? "Source: the council's planning portal, collected by PlanIt (planit.org.uk)."
+          : "Source: DfT Street Manager open data (Open Government Licence). Prototype copy, last updated " + esc((RW && RW.generated) || "") + "; works may have changed since."}</p>
+      </section>`;
+  }
+
+  const fact = (k, v) => (v ? `<dt>${k}</dt><dd>${esc(v)}</dd>` : "");
+
+  function render(item) {
+    if (item.type === "closure" || item.type === "roadworks") {
+      const c = COLORS[item.type];
+      return `
+        <div class="kind" style="--c:${c}">${LABELS[item.type]}</div>
+        <h2>${esc(item.title)}</h2>
+        <p class="why">Why: ${esc(item.why)}</p>
+        ${progressBlock(item, c)}
+        <p class="plain">${esc(item.plain)}</p>
+        <dl class="facts">
+          ${fact("Carried out by", item.who)}
+          ${fact("Traffic control", item.tm && item.tm.charAt(0).toUpperCase() + item.tm.slice(1))}
+          ${fact("Type of works", item.cat)}
+          ${fact("Highway authority", item.auth)}
+          ${fact("Permit number", item.ref)}
+        </dl>
+        <button class="cta" data-action="alert">🔔 Alert me about works near here</button>
+        ${moreInfo(item)}`;
+    }
+
+    if (item.type === "construction") {
+      const c = COLORS.construction;
+      return `
+        <div class="kind" style="--c:${c}">${LABELS.construction}</div>
+        <h2>${esc(item.title)}</h2>
+        <p class="why">${esc(item.why)}</p>
+        ${progressBlock(item, c)}
+        <p class="plain">${esc(item.plain)}</p>
+        <dl class="facts">
+          ${fact("What's there", item.stage)}
+          ${fact("Licensed by", item.auth)}
+          ${fact("Traffic control", item.tm)}
+          ${fact("Licence number", item.licence)}
+        </dl>
+        <button class="cta" data-action="alert">🔔 Alert me about works near here</button>
+        <div class="note">Dates are the licence dates. The building work itself may run longer.</div>
+        ${moreInfo(item)}`;
+    }
+
+    // planning
+    const c = COLORS[item.status];
+    const d = (o) => (o === null || o === undefined ? null : fmt(dateAt(o)));
+    let timeline = "";
+    if (item.status === "pending") {
+      const closes = item.commentsCloseOffset;
+      const open = closes !== null && closes >= 0;
+      const due = item.decisionOffset;
+      timeline = `
+        ${open ? `<div class="countdown" style="--c:${c}"><span class="big">${closes}</span><span class="unit">${closes === 1 ? "day" : "days"} left to comment</span></div>`
+          : due !== null && due >= 0 ? `<div class="countdown" style="--c:${c}"><span class="big">${due}</span><span class="unit">days until decision due</span></div>` : ""}
+        <dl class="facts" style="margin-bottom:14px">
+          ${fact("Received", d(item.receivedOffset))}
+          ${fact(open ? "Comments close" : "Comments closed", d(closes))}
+          ${fact(due !== null && due < 0 ? "Decision was due" : "Decision due", d(due))}
+        </dl>`;
+    } else if (item.status === "approved") {
+      timeline = `
+        <dl class="facts" style="margin-bottom:14px">
+          ${fact("Approved", d(item.decidedOffset))}
+          ${fact("Must start by", d(item.expiresOffset))}
+        </dl>`;
+    } else {
+      timeline = `<dl class="facts" style="margin-bottom:14px">${fact("Refused", d(item.decidedOffset))}</dl>`;
+    }
+    return `
+      <div class="kind" style="--c:${c}">${LABELS[item.status]}</div>
+      <h2>${esc(item.title)}</h2>
+      <p class="why">${esc(item.why)} · ${esc(item.ref)}</p>
+      ${timeline}
+      <p class="plain">${esc(item.plain)}</p>
+      <dl class="facts">
+        ${fact("Council", item.council)}
+        ${fact("Ward", item.ward)}
+        ${fact("Homes", item.dwellings ? String(item.dwellings) : null)}
+        ${fact("Decision", item.status !== "pending" ? item.decision : null)}
+      </dl>
+      ${item.status === "pending" && item.commentUrl ? `<a class="cta" href="${esc(item.commentUrl)}" target="_blank" rel="noopener">Comment on the council website ↗</a>` : ""}
+      <button class="cta ${item.status === "pending" && item.commentUrl ? "secondary" : ""}" data-action="alert">🔔 Alert me about applications near here</button>
+      ${moreInfo(item)}`;
+  }
+
+  function open(item) {
+    if (selected) selected._highlight(false);
+    selected = item;
+    item._highlight(true);
+    body.innerHTML = render(item);
+    panel.hidden = false;
+    document.body.classList.add("panel-open");
+    map.invalidateSize();
+    // on phones the bottom sheet covers the lower part of the map: move the item into the visible top part
+    if (window.innerWidth <= 700) {
+      const ll = item.point ? L.latLng(item.point) : L.polyline(item.line).getBounds().getCenter();
+      const pt = map.latLngToContainerPoint(ll);
+      const target = L.point(map.getSize().x / 2, map.getSize().y * 0.2);
+      map.panBy(pt.subtract(target), { animate: true });
+    }
+  }
+
+  function close() {
+    if (selected) selected._highlight(false);
+    selected = null;
+    panel.hidden = true;
+    document.body.classList.remove("panel-open");
+    map.invalidateSize();
+  }
+
+  document.getElementById("panel-close").addEventListener("click", close);
+  map.on("click", close);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+
+  function toast(msg, ms) {
+    const t = document.getElementById("toast");
+    t.textContent = msg; t.hidden = false;
+    clearTimeout(toast.timer); toast.timer = setTimeout(() => (t.hidden = true), ms || 4000);
+  }
+
+  // ---------- near me ----------
+  document.getElementById("locate").addEventListener("click", () => {
+    if (!navigator.geolocation) return toast("Location isn't available in this browser.");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const ll = [pos.coords.latitude, pos.coords.longitude];
+        map.setView(ll, 15);
+        L.circle(ll, { radius: 500, color: "#1a1d23", weight: 1, fillOpacity: 0.05 }).addTo(map);
+      },
+      () => toast("Location isn't available here. Allow location access, or open the app outside this viewer.")
+    );
+  });
+
+  // ---------- welcome screens ----------
+  const intro = document.getElementById("intro");
+  const steps = intro.querySelectorAll(".intro-step");
+  const dots = intro.querySelectorAll(".dots span");
+  const nextBtn = intro.querySelector(".intro-next");
+  let step = 0;
+
+  function showStep(n) {
+    step = n;
+    steps.forEach((el, i) => (el.hidden = i !== n));
+    dots.forEach((d, i) => d.classList.toggle("on", i === n));
+    nextBtn.textContent = n === steps.length - 1 ? "Open the map" : "Next";
+    if (n > 0) nextBtn.focus();
+  }
+  function openIntro() { intro.hidden = false; showStep(0); }
+  const introLoad = document.getElementById("intro-load");
+  const showLoad = () => {
+    introLoad.textContent = loadState.mode === "tiles" ? "✓ Map of the whole UK ready"
+      : loadState.failed ? "Couldn't load the detailed map – the simple one is shown instead."
+      : loadState.done ? "✓ " + DATA.city + " map ready"
+      : !loadState.mode ? "Loading the map…"
+      : "Loading the " + DATA.city + " map in the background… " + (loadState.kb ? loadState.kb + " KB" : "");
+    introLoad.classList.toggle("ready", !!loadState.done);
+  };
+  loadState.listeners.push(showLoad); showLoad();
+  function closeIntro() {
+    intro.hidden = true;
+    try { localStorage.setItem("siteline-intro-seen", "1"); } catch (e) { /* storage unavailable */ }
+  }
+
+  intro.addEventListener("click", (e) => {
+    const a = e.target.closest("[data-intro]");
+    if (a && a.dataset.intro === "skip") return closeIntro();
+    if (a && a.dataset.intro === "next") return step < steps.length - 1 ? showStep(step + 1) : closeIntro();
+    if (e.target === intro) closeIntro();
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !intro.hidden) closeIntro(); });
+  document.getElementById("help").addEventListener("click", openIntro);
+
+  let seen = false;
+  try { seen = localStorage.getItem("siteline-intro-seen") === "1"; } catch (e) { /* storage unavailable */ }
+  if (!seen) openIntro();
+
+  // ---------- search ----------
+  // Postcodes (districts + sectors) and towns: data/uk-places.json, derived from ONSPD + OS Open Names.
+  // Streets, areas, landmarks and items: the city demo file. Live version: postcodes.io / OS Places for exact addresses.
+  const form = document.getElementById("search");
+  const q = document.getElementById("q");
+  const results = document.getElementById("results");
+  const clearBtn = document.getElementById("q-clear");
+  let matches = [], active = -1, searchPin = null, searchRing = null, lastPlace = null;
+
+  const norm = (t) => t.toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+  const centreOf = (i) => (i.point ? L.latLng(i.point) : L.polyline(i.line).getBounds().getCenter());
+
+  const local = [
+    ...(DATA.places || []).map((p) => ({ name: p.name, meta: p.kind + " · " + DATA.city, at: L.latLng(p.at), r: 750 })),
+    ...DATA.basemap.roads.map((r) => ({ name: r.name, meta: "Street · " + DATA.city,
+      at: L.latLng(r.line[Math.floor(r.line.length / 2)]), r: 750 })),
+    ...DATA.basemap.labels.filter((l) => !l.small && l.text !== "City Centre").map((l) => ({ name: l.text, meta: "Area · " + DATA.city, at: L.latLng(l.at), r: 750 }))
+  ];
+
+  let ukReady = false;
+  function addDistrictLabels() {
+    const [la0, ln0, la1, ln1] = loadState.bbox;
+    UK.districts.forEach(([c, la, ln]) => {
+      if (la > la0 && la < la1 && ln > ln0 && ln < ln1)
+        L.marker([la, ln], { pane: "base", interactive: false, keyboard: false,
+          icon: L.divIcon({ className: "map-label district-label", html: esc(c), iconSize: null }) }).addTo(map);
+    });
+  }
+  // UK places load in the background; local search works straight away
+  let UK = null;
+  const districts = new Map(), sectors = new Map();
+  new Promise((resolve, reject) => {
+    const sc = document.createElement("script");
+    sc.src = "data/uk-places.js"; sc.async = true;
+    sc.onload = () => (window.SITELINE_UK_PLACES ? resolve(window.SITELINE_UK_PLACES) : reject());
+    sc.onerror = reject;
+    document.body.appendChild(sc);
+  }).then((d) => {
+    UK = d;
+    map.attributionControl.addAttribution("Postcodes © ONS, Royal Mail, OS 2026");
+    d.districts.forEach(([c, la, ln, town]) => districts.set(c, { la, ln, town }));
+    d.sectors.forEach(([c, la, ln]) => sectors.set(c, { la, ln }));
+    if (q.value) renderResults();
+    if (DATA.schematic && loadState.bbox) addDistrictLabels();
+    ukReady = true;
+  }).catch(() => { UK = { towns: [] }; });
+
+  function postcodeMatch(text) {
+    if (!districts.size) return null;
+    const parts = text.toUpperCase().replace(/[^A-Z0-9 ]/g, "").trim().split(/\s+/);
+    // with a space the user has told us where the outward code ends ("S6 2" is S6 sector 2, not S62)
+    if (parts.length === 2 && districts.has(parts[0]) && /^\d[A-Z]{0,2}$/.test(parts[1])) return build(parts[0], parts[1]);
+    const t = parts.join("");
+    // try every split: outward code is 2–4 chars, then an optional digit (sector) and up to two letters
+    for (let n = Math.min(4, t.length); n >= 2; n--) {
+      const out = t.slice(0, n), rest = t.slice(n);
+      if (!districts.has(out) || !/^(\d[A-Z]{0,2})?$/.test(rest)) continue;
+      return build(out, rest);
+    }
+    return null;
+  }
+
+  function build(out, rest) {
+    {
+      const dist = districts.get(out);
+      const town = dist.town ? " · " + dist.town : "";
+      if (rest) {
+        const sec = sectors.get(out + " " + rest[0]);
+        const full = rest.length === 3;
+        if (sec) return { name: out + " " + rest, at: L.latLng(sec.la, sec.ln), r: 500, place: out + " " + rest,
+          meta: (full ? "Postcode" : "Postcode sector") + town + (full ? " · located to within a few hundred metres" : "") };
+      }
+      return { name: out, at: L.latLng(dist.la, dist.ln), r: 1200, place: out, meta: "Postcode district" + town };
+    }
+  }
+
+  function find(text) {
+    const t = norm(text);
+    if (!t) return [];
+    const out = [];
+    const pc = postcodeMatch(text);
+    if (pc) out.push(pc);
+    const words = t.split(" ");
+    // things already loaded on the map, by address / street / reference
+    let k = 0;
+    for (const i of items.values()) {
+      if (k >= 3) break;
+      const n = norm(i.title + " " + (i.ref || ""));
+      if (words.every((w) => n.includes(w))) { k++; out.push({ name: i.title, meta: LABELS[i.type === "planning" ? i.status : i.type] + " · on the map", at: centreOf(i), item: i, score: 2 }); }
+    }
+    local.forEach((e) => {
+      const n = norm(e.name + " " + e.meta);
+      if (words.every((w) => n.includes(w))) out.push({ ...e, score: norm(e.name).startsWith(t) ? 0 : 1 });
+    });
+    out.sort((a, b) => (a.score || 0) - (b.score || 0));
+    if (UK && t.length >= 2) {
+      const towns = UK.towns.filter(([name]) => norm(name).startsWith(t)).slice(0, 4)
+        .map(([name, la, ln, n]) => ({ name, meta: "Town / city" + (n > 5000 ? " · large city" : ""), at: L.latLng(la, ln),
+          r: n > 5000 ? 2500 : 1500 }));
+      // exact town name goes first
+      towns.forEach((tw) => (norm(tw.name) === t ? out.unshift(tw) : out.push(tw)));
+    }
+    const seen = new Set();
+    return out.filter((m) => !seen.has(m.name + m.meta) && seen.add(m.name + m.meta)).slice(0, 7);
+  }
+
+  function renderResults() {
+    const t = norm(q.value);
+    clearBtn.hidden = !q.value;
+    if (!t) { results.hidden = true; return; }
+    matches = find(q.value);
+    active = matches.length ? 0 : -1;
+    results.innerHTML = matches.length
+      ? matches.map((m, i) =>
+          `<li role="option" id="r${i}" aria-selected="${i === active}" data-i="${i}">
+             <span class="r-name">${esc(m.name)}</span><span class="r-meta">${esc(m.meta)}</span></li>`).join("")
+      : `<li class="r-empty">${UK ? "No match. Try a postcode (S11 8YL), a town or city, or a Sheffield street." : "Loading UK postcodes…"}</li>`;
+    results.hidden = false;
+  }
+
+  function choose(m) {
+    results.hidden = true;
+    q.value = m.name; clearBtn.hidden = false;
+    q.blur();
+    if (searchPin) map.removeLayer(searchPin);
+    if (searchRing) map.removeLayer(searchRing);
+    if (m.item) {
+      map.flyTo(m.at, Math.max(map.getZoom(), 16), { duration: 0.6 });
+      map.once("moveend", () => open(m.item));
+      return;
+    }
+    close();
+    lastPlace = { name: m.name, at: m.at };
+    const radius = m.r || 750;
+    searchPin = L.marker(m.at, { interactive: false, keyboard: false,
+      icon: L.divIcon({ className: "", html: '<div class="search-pin"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) }).addTo(map);
+    searchRing = L.circle(m.at, { radius, color: "#1a1d23", weight: 1, dashArray: "4 6", fillOpacity: 0.04, interactive: false }).addTo(map);
+    const wide = window.innerWidth > 700;
+    map.flyToBounds(searchRing.getBounds(), { duration: 0.8,
+      paddingTopLeft: [wide ? 20 : 10, 70], paddingBottomRight: [wide ? 20 : 10, 80] });
+    const dist = radius >= 1000 ? radius / 1000 + "km" : radius + "m";
+    busySearch = true;
+    runCheck({ at: m.at, radius }, "Checking " + m.name).then((near) => {
+      busySearch = false;
+      if (near === null) return; // a newer search took over
+      toast(near
+        ? `${near} thing${near === 1 ? "" : "s"} happening within ${dist} of ${m.name}`
+        : `Nothing found within ${dist} of ${m.name} right now. Tap “Alert me” to hear when something starts.`, 5500);
+    });
+  }
+
+  function clearSearch() {
+    q.value = ""; clearBtn.hidden = true; results.hidden = true;
+    if (searchPin) map.removeLayer(searchPin), (searchPin = null);
+    if (searchRing) map.removeLayer(searchRing), (searchRing = null);
+    q.focus();
+  }
+
+  q.addEventListener("input", () => { fPanel.hidden = true; renderResults(); });
+  q.addEventListener("focus", () => { if (q.value) renderResults(); });
+  q.addEventListener("keydown", (e) => {
+    if (results.hidden || !matches.length) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      active = (active + (e.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length;
+      results.querySelectorAll("li").forEach((li, i) => li.setAttribute("aria-selected", i === active));
+      q.setAttribute("aria-activedescendant", "r" + active);
+    } else if (e.key === "Escape") { results.hidden = true; }
+  });
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    renderResults();
+    if (matches[active]) choose(matches[active]);
+  });
+  results.addEventListener("mousedown", (e) => e.preventDefault()); // keep focus while clicking
+  results.addEventListener("click", (e) => {
+    const li = e.target.closest("li[data-i]");
+    if (li) choose(matches[+li.dataset.i]);
+  });
+  clearBtn.addEventListener("click", clearSearch);
+  document.addEventListener("click", (e) => { if (!form.contains(e.target)) results.hidden = true; });
+
+  // ---------- email alerts ----------
+  // Demo: nothing is sent. Sign-ups are kept in this browser only.
+  // Live version: store sign-ups on a server, send a confirmation email (double opt-in),
+  // email new works inside each radius, and include a one-click unsubscribe link.
+  const dlg = document.getElementById("alerts");
+  const aForm = document.getElementById("alert-form");
+  const aArea = document.getElementById("a-area"), aEmail = document.getElementById("a-email");
+  const aRadius = document.getElementById("a-radius");
+  const areaErr = document.getElementById("a-area-err"), emailErr = document.getElementById("a-email-err");
+  const done = document.getElementById("alert-done"), mine = document.getElementById("my-alerts");
+  const KEY = "siteline-alerts";
+  let pendingPoint = null, lastFocus = null;
+
+  const loadAlerts = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { return []; } };
+  const saveAlerts = (list) => { try { localStorage.setItem(KEY, JSON.stringify(list)); } catch (e) { /* storage unavailable */ } };
+  const typeNames = { closure: "road closures", roadworks: "roadworks", construction: "building sites", planning: "planning applications" };
+
+  function renderMine() {
+    const list = loadAlerts();
+    mine.hidden = !list.length;
+    document.getElementById("my-alerts-list").innerHTML = list.map((a, i) =>
+      `<li><span>${esc(a.area)} · ${a.radius >= 1000 ? a.radius / 1000 + " km" : a.radius + " m"}<small>${esc(a.email)}</small></span>
+         <button type="button" data-remove="${i}">Remove</button></li>`).join("");
+  }
+
+  function openAlerts(prefill) {
+    lastFocus = document.activeElement;
+    pendingPoint = prefill && prefill.at ? prefill.at : null;
+    aArea.value = prefill ? prefill.name : lastPlace ? lastPlace.name : "";
+    if (prefill && prefill.at) pendingPoint = prefill.at;
+    areaErr.hidden = emailErr.hidden = true;
+    aForm.hidden = false; done.hidden = true;
+    renderMine();
+    dlg.hidden = false;
+    (aArea.value ? aEmail : aArea).focus();
+  }
+  function closeAlerts() { dlg.hidden = true; if (lastFocus) lastFocus.focus(); }
+
+  aArea.addEventListener("input", () => (pendingPoint = null));
+
+  aForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    let ok = true;
+    let place = null;
+    if (pendingPoint) place = { name: aArea.value.trim(), at: pendingPoint };
+    else if (aArea.value.trim()) {
+      const m = find(aArea.value).find((x) => !x.item);
+      if (m) place = { name: m.name, at: m.at };
+    }
+    areaErr.hidden = !!place;
+    if (!place) { areaErr.textContent = aArea.value.trim() ? "We couldn't find that. Try a full postcode like S11 8YL." : "Enter your postcode or area."; ok = false; }
+    const email = aEmail.value.trim();
+    const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
+    emailErr.hidden = emailOk;
+    if (!emailOk) { emailErr.textContent = email ? "That email doesn't look right." : "Enter your email address."; ok = false; }
+    const types = [...aForm.querySelectorAll(".types input:checked")].map((c) => c.value);
+    if (ok && !types.length) { emailErr.hidden = false; emailErr.textContent = "Pick at least one thing to be told about."; ok = false; }
+    if (!ok) return (place ? aEmail : aArea).focus();
+
+    const radius = +aRadius.value;
+    const list = loadAlerts();
+    list.push({ area: place.name, lat: place.at.lat, lng: place.at.lng, radius, types, email, created: new Date().toISOString() });
+    saveAlerts(list);
+
+    const near = allItems().filter((i) => types.includes(i.type) && centreOf(i).distanceTo(place.at) <= radius).length;
+    const dist = radius >= 1000 ? radius / 1000 + " km" : radius + " m";
+    document.getElementById("alert-done-text").textContent =
+      `We'd email ${email} about ${types.map((t) => typeNames[t]).join(", ")} within ${dist} of ${place.name}.` +
+      (near ? ` There ${near === 1 ? "is" : "are"} already ${near} on the map in that area.` : "");
+    aForm.hidden = true; done.hidden = false;
+    renderMine();
+    done.querySelector("button").focus();
+  });
+
+  dlg.addEventListener("click", (e) => {
+    const rm = e.target.closest("[data-remove]");
+    if (rm) { const list = loadAlerts(); list.splice(+rm.dataset.remove, 1); saveAlerts(list); return renderMine(); }
+    if (e.target.closest('[data-alerts="close"]') || e.target === dlg) closeAlerts();
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !dlg.hidden) closeAlerts(); });
+  document.getElementById("alert-fab").addEventListener("click", () => openAlerts());
+
+  // "Alert me" buttons inside the detail panel use the same sign-up, centred on that item
+  body.addEventListener("click", (e) => {
+    const btn = e.target.closest('[data-action="alert"]');
+    if (btn && selected) openAlerts({ name: selected.title, at: centreOf(selected) });
+  });
+})();

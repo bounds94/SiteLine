@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SiteLine – what's being built near you</title>
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">◆</span>
+      <span>SiteLine</span>
+    </div>
+    <div class="demo-tag" title="Real data. Planning: live from council portals via PlanIt. Roadworks: DfT Street Manager, prototype copy updated monthly (England only).">Prototype<span class="long"> · real data</span></div>
+    <button id="locate" class="icon-btn" aria-label="Show what's near me">◎ Near me</button>
+    <button id="help" class="icon-btn round" aria-label="What is this?">?</button>
+  </header>
+
+
+  <form id="search" class="search" role="search" autocomplete="off">
+    <span class="search-icon" aria-hidden="true">⌕</span>
+    <input id="q" type="search" placeholder="Postcode, street or town" aria-label="Search postcode, address or city"
+      aria-autocomplete="list" aria-controls="results" enterkeyhint="search">
+    <button type="button" id="q-clear" class="search-clear" aria-label="Clear search" hidden>×</button>
+    <button type="button" id="filter-btn" class="filter-btn" aria-expanded="false" aria-controls="filter-panel" aria-label="Filter what's shown">
+      <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5h12M4.5 8h7M7 12.5h2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <span class="f-badge"></span>
+    </button>
+    <div id="filter-panel" class="filter-panel" role="group" aria-label="Show on map" hidden></div>
+    <ul id="results" class="results" role="listbox" hidden></ul>
+  </form>
+
+  <ul id="keystrip" class="keystrip" aria-label="Map key"></ul>
+
+  <section id="loader" class="loader" role="status" aria-live="polite" hidden></section>
+
+  <main id="map" aria-label="Map of works and developments"></main>
+
+  <aside id="panel" class="panel" aria-live="polite" hidden>
+    <button id="panel-close" class="panel-close" aria-label="Close">×</button>
+    <div id="panel-body"></div>
+  </aside>
+
+  <div id="intro" class="intro" role="dialog" aria-modal="true" aria-labelledby="intro-title" hidden>
+    <div class="intro-card">
+      <button class="intro-skip" data-intro="skip">Skip</button>
+
+      <section class="intro-step" data-step="0">
+        <div class="intro-hero" aria-hidden="true">
+          <svg viewBox="0 0 240 120" width="240" height="120">
+            <rect x="0" y="0" width="240" height="120" rx="16" fill="#f2efe9"/>
+            <path d="M20 95 Q90 60 130 70 T225 30" stroke="#fff3d1" stroke-width="12" fill="none" stroke-linecap="round"/>
+            <path d="M30 20 L110 110" stroke="#ffffff" stroke-width="8" stroke-linecap="round"/>
+            <path d="M150 66 L200 44" stroke="#d7263d" stroke-width="7" stroke-linecap="round"/>
+            <path d="M52 44 L80 76" stroke="#f08a24" stroke-width="6" stroke-dasharray="2 9" stroke-linecap="round"/>
+            <rect x="96" y="22" width="26" height="26" rx="7" fill="#2b6cb0" stroke="#fff" stroke-width="2"/>
+            <circle cx="180" cy="88" r="13" fill="#8b5cf6" stroke="#fff" stroke-width="2"/>
+            <text x="180" y="93" text-anchor="middle" font-size="14" font-weight="700" fill="#fff">?</text>
+          </svg>
+        </div>
+        <h1 id="intro-title">What's being built near you?</h1>
+        <p>SiteLine puts roadworks, building sites and planning applications on one map, so you know what's going on, why, and how long it will last.</p>
+      </section>
+
+      <section class="intro-step" data-step="1" hidden>
+        <h1>How to read the map</h1>
+        <ul class="intro-key">
+          <li><i class="k k-closure"></i><span><b>Red line</b> – road closed</span></li>
+          <li><i class="k k-roadworks"></i><span><b>Dotted orange</b> – roadworks or lane closures</span></li>
+          <li><i class="k k-site">⚒</i><span><b>Blue square</b> – building work happening now</span></li>
+          <li><i class="k k-plan">?</i><span><b>Round pin</b> – planning application (could be built in future)</span></li>
+        </ul>
+        <p>Tap anything to see what it's for and <b>how long is left</b>.</p>
+      </section>
+
+      <p id="intro-load" class="intro-load" aria-live="polite"></p>
+      <div class="intro-foot">
+        <div class="dots" aria-hidden="true"><span class="on"></span><span></span></div>
+        <button class="intro-next" data-intro="next">Next</button>
+      </div>
+    </div>
+  </div>
+
+  <button id="alert-fab" class="alert-fab">🔔 Alert me about works nearby</button>
+
+  <div id="alerts" class="intro" role="dialog" aria-modal="true" aria-labelledby="alerts-title" hidden>
+    <div class="intro-card alerts-card">
+      <button class="intro-skip" data-alerts="close" aria-label="Close">×</button>
+      <form id="alert-form" novalidate>
+        <h1 id="alerts-title">Get alerts for works near you</h1>
+        <p class="alerts-sub">We'll email you when a road closes, building work starts, or a planning application is submitted nearby.</p>
+
+        <label class="fld">Postcode, area or town
+          <input id="a-area" type="text" autocomplete="postal-code" placeholder="e.g. S11 8YL">
+        </label>
+        <p class="fld-err" id="a-area-err" hidden></p>
+
+        <label class="fld">How far around it?
+          <select id="a-radius">
+            <option value="250">250 m – my street</option>
+            <option value="500" selected>500 m – my neighbourhood</option>
+            <option value="1000">1 km</option>
+            <option value="2000">2 km – my commute</option>
+          </select>
+        </label>
+
+        <fieldset class="types">
+          <legend>Tell me about</legend>
+          <label><input type="checkbox" value="closure" checked> Road closures</label>
+          <label><input type="checkbox" value="roadworks" checked> Roadworks</label>
+          <label><input type="checkbox" value="construction" checked> Building sites</label>
+          <label><input type="checkbox" value="planning" checked> Planning applications</label>
+        </fieldset>
+
+        <label class="fld">Email
+          <input id="a-email" type="email" autocomplete="email" inputmode="email" placeholder="you@example.com">
+        </label>
+        <p class="fld-err" id="a-email-err" hidden></p>
+
+        <button class="intro-next wide" type="submit">Sign me up</button>
+        <p class="demo-note">Demo: no emails are sent yet. Your sign-up is only saved in this browser, so you can see how it works.</p>
+      </form>
+
+      <div id="alert-done" hidden>
+        <h1>You're signed up</h1>
+        <p id="alert-done-text"></p>
+        <p class="demo-note">In the live version you'd now get an email asking you to confirm, and every alert would have a one-click unsubscribe link.</p>
+        <button class="intro-next wide" data-alerts="close">Back to the map</button>
+      </div>
+
+      <div id="my-alerts" class="my-alerts" hidden>
+        <h2>Your alerts</h2>
+        <ul id="my-alerts-list"></ul>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <footer id="ad" class="ad-banner" aria-label="Advertisement">
+    <span class="ad-label">Ad</span>
+    <span class="ad-slot">Your local sponsor here · 320×50 / 728×90</span>
+  </footer>
+
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="data/sheffield-demo.js"></script>
+  <script src="data/rw/index.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
