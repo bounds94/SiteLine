@@ -27,10 +27,20 @@
   // page viewer that blocks outside images), fall back to the sketched city map.
   // Before launch, switch to a tile provider (MapTiler, Stadia, Protomaps): the public OSM tile
   // server's usage policy does not allow heavy app traffic.
-  const tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 19,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-  });
+  const OSM = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+  const BASEMAPS = {
+    standard: { label: "Standard", url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", opts: { maxZoom: 19, attribution: OSM } },
+    light: { label: "Light", url: "https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
+      opts: { maxZoom: 20, attribution: OSM + ' &copy; <a href="https://carto.com/attributions">CARTO</a>' } },
+    satellite: { label: "Satellite", url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+      opts: { maxZoom: 19, maxNativeZoom: 18, attribution: "Imagery &copy; Esri, Maxar, Earthstar Geographics" } },
+    terrain: { label: "Terrain", url: "https://tile.opentopomap.org/{z}/{x}/{y}.png",
+      opts: { maxZoom: 17, attribution: OSM + ', SRTM | style &copy; <a href="https://opentopomap.org">OpenTopoMap</a>' } }
+  };
+  let baseName = "standard";
+  try { if (BASEMAPS[localStorage.getItem("siteline-basemap")]) baseName = localStorage.getItem("siteline-basemap"); } catch (e) { /* storage unavailable */ }
+  const makeBase = (name) => L.tileLayer(BASEMAPS[name].url, BASEMAPS[name].opts);
+  let tiles = makeBase(baseName);
   let mapDecided = false;
   function useTiles() {
     if (mapDecided) return; mapDecided = true;
@@ -309,6 +319,29 @@
   // Key: one slim strip under the search bar, listing only what's switched on.
   // Filter: icon button inside the search bar.
   L.control.zoom({ position: "topright" }).addTo(map);
+
+  // ---------- map style (layers button) ----------
+  const lBtn = document.getElementById("layers-btn"), lPanel = document.getElementById("layers-panel");
+  lPanel.innerHTML = `<p class="key-head">Map style</p><div class="style-grid">${Object.entries(BASEMAPS).map(([k, b]) => `
+    <button type="button" class="style-opt" data-base="${k}" aria-pressed="${k === baseName}">
+      <i class="style-sw sw-${k}"></i><span>${b.label}</span></button>`).join("")}</div>`;
+  function setBase(name) {
+    if (loadState.mode === "sketch") return toast("Map styles need an internet connection to the map servers.");
+    if (name === baseName) return;
+    map.removeLayer(tiles);
+    tiles = makeBase(name).addTo(map);
+    baseName = name;
+    try { localStorage.setItem("siteline-basemap", name); } catch (e) { /* storage unavailable */ }
+    map.getContainer().classList.toggle("sat", name === "satellite");
+    lPanel.querySelectorAll(".style-opt").forEach((b) => b.setAttribute("aria-pressed", b.dataset.base === name));
+  }
+  map.getContainer().classList.toggle("sat", baseName === "satellite");
+  const setLayersOpen = (on) => { lPanel.hidden = !on; lBtn.setAttribute("aria-expanded", on); };
+  lBtn.addEventListener("click", (e) => { e.stopPropagation(); setLayersOpen(lPanel.hidden); });
+  lPanel.addEventListener("click", (e) => { e.stopPropagation(); const b = e.target.closest("[data-base]"); if (b) { setBase(b.dataset.base); setLayersOpen(false); } });
+  document.addEventListener("click", () => setLayersOpen(false));
+  map.on("click", () => setLayersOpen(false));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !lPanel.hidden) { setLayersOpen(false); lBtn.focus(); } });
   const keyStrip = document.getElementById("keystrip");
   const fBtn = document.getElementById("filter-btn");
   const fPanel = document.getElementById("filter-panel");
@@ -771,17 +804,90 @@
     return out.filter((m) => !seen.has(m.name + m.meta) && seen.add(m.name + m.meta)).slice(0, 7);
   }
 
+  // ---------- address search across the UK ----------
+  // Full postcodes: postcodes.io (exact, free). Addresses, streets and places: Photon (photon.komoot.io),
+  // a free search over OpenStreetMap. Both are asked after a short pause in typing.
+  const FULL_PC = /^[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}$/i;
+  const UK_BBOX = "-8.7,49.8,1.9,60.9";
+  let remote = { text: "", list: [], busy: false, failed: false }, remoteTimer = null, submitWaiting = false;
+  const cap = (t) => (t ? t.charAt(0).toUpperCase() + t.slice(1) : "");
+
+  function lookupRemote(text) {
+    const t = text.trim();
+    if (FULL_PC.test(t)) {
+      return fetch("https://api.postcodes.io/postcodes/" + encodeURIComponent(t.replace(/\s+/g, "")))
+        .then((r) => (r.ok ? r.json() : { result: null }))
+        .then((d) => {
+          const p = d.result;
+          if (!p || p.latitude == null) return [];
+          return [{ name: p.postcode, meta: "Postcode · " + [p.admin_ward, p.admin_district].filter(Boolean).join(", "),
+            at: L.latLng(p.latitude, p.longitude), r: 400, exact: true }];
+        });
+    }
+    const c = map.getCenter();
+    const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(t)}&limit=8&lang=en&bbox=${UK_BBOX}` +
+      `&lat=${c.lat.toFixed(3)}&lon=${c.lng.toFixed(3)}&location_bias_scale=0.6&zoom=12`;
+    const get = () => fetch(url).then((r) => { if (!r.ok) throw new Error("search " + r.status); return r.json(); });
+    const retry = () => new Promise((res) => setTimeout(res, 500)).then(get);
+    return get().catch(retry).catch(retry).then((d) =>
+      (d.features || []).filter((f) => f.properties.countrycode === "GB").map((f) => {
+        const p = f.properties, [ln, la] = f.geometry.coordinates;
+        const street = [p.housenumber, p.street].filter(Boolean).join(" ");
+        const name = p.name ? (p.housenumber && !p.name.includes(p.housenumber) ? p.name + ", " + street : p.name) : street || p.city || "";
+        const kind = p.type === "house" ? (p.name ? cap(p.osm_value.replace(/_/g, " ")) : "Address")
+          : p.type === "street" ? "Street" : p.type === "city" ? "Town / city" : ["district", "locality"].includes(p.type) ? "Area" : cap(p.type || "Place");
+        const where = [p.name && street && !name.includes(street) ? street : null, p.district || p.locality, p.city || p.county, p.postcode]
+          .filter((x, i, a) => x && x !== name && a.indexOf(x) === i);
+        const r = p.type === "city" ? 2500 : ["district", "locality", "county"].includes(p.type) ? 1200 : p.type === "street" ? 400 : 300;
+        return { name, meta: [kind, ...where].join(" · "), at: L.latLng(la, ln), r };
+      }).filter((m) => m.name));
+  }
+
+  function scheduleRemote() {
+    clearTimeout(remoteTimer);
+    const text = q.value;
+    if (norm(text).length < 3) { remote = { text: "", list: [], busy: false }; return; }
+    remote.busy = true;
+    remoteTimer = setTimeout(() => {
+      lookupRemote(text).then((list) => ({ list, failed: false }), () => ({ list: [], failed: true })).then(({ list, failed }) => {
+        if (q.value !== text) return; // user kept typing
+        remote = { text, list, busy: false, failed };
+        renderResults();
+        if (submitWaiting) { submitWaiting = false; if (matches[active]) choose(matches[active]); }
+      });
+    }, FULL_PC.test(text.trim()) ? 50 : 300);
+  }
+
+  // local matches (postcode areas, towns, things on the map) merged with the address search
+  function allMatches(text) {
+    const local = find(text);
+    const rem = remote.text === text ? remote.list : [];
+    let out;
+    if (rem.length && rem[0].exact) out = [rem[0], ...local.filter((m) => !/^Postcode/.test(m.meta)), ...rem.slice(1)];
+    else {
+      // things on the map and local postcode areas first, then addresses, then town names
+      const t = norm(text);
+      const first = local.filter((m) => m.item || /^Postcode/.test(m.meta) || m.score === 0 || (/^Town/.test(m.meta) && norm(m.name) === t));
+      out = [...first, ...rem, ...local.filter((m) => !first.includes(m))];
+    }
+    const kept = [];
+    out.forEach((m) => { if (!kept.some((k) => norm(k.name) === norm(m.name) && k.at.distanceTo(m.at) < 1500)) kept.push(m); });
+    return kept.slice(0, 8);
+  }
+
   function renderResults() {
     const t = norm(q.value);
     clearBtn.hidden = !q.value;
     if (!t) { results.hidden = true; return; }
-    matches = find(q.value);
+    matches = allMatches(q.value);
     active = matches.length ? 0 : -1;
-    results.innerHTML = matches.length
+    const busy = remote.busy && t.length >= 3;
+    results.innerHTML = (matches.length
       ? matches.map((m, i) =>
           `<li role="option" id="r${i}" aria-selected="${i === active}" data-i="${i}">
              <span class="r-name">${esc(m.name)}</span><span class="r-meta">${esc(m.meta)}</span></li>`).join("")
-      : `<li class="r-empty">${UK ? "No match. Try a postcode (S11 8YL), a town or city, or a Sheffield street." : "Loading UK postcodes…"}</li>`;
+      : busy ? "" : `<li class="r-empty">${remote.failed ? "Address search isn't reachable right now. Try a postcode or town." : "No match. Try a full postcode (S11 8YL), an address, a street or a town."}</li>`) +
+      (busy ? `<li class="r-empty r-busy"><span class="spinner small" aria-hidden="true"></span> Searching addresses…</li>` : "");
     results.hidden = false;
   }
 
@@ -823,7 +929,7 @@
     q.focus();
   }
 
-  q.addEventListener("input", () => { fPanel.hidden = true; renderResults(); });
+  q.addEventListener("input", () => { fPanel.hidden = true; submitWaiting = false; scheduleRemote(); renderResults(); });
   q.addEventListener("focus", () => { if (q.value) renderResults(); });
   q.addEventListener("keydown", (e) => {
     if (results.hidden || !matches.length) return;
@@ -837,6 +943,8 @@
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     renderResults();
+    // an exact address search is on its way: wait for it rather than jumping to a rough match
+    if (remote.busy && norm(q.value).length >= 3 && !(matches[active] && matches[active].item)) { submitWaiting = true; return; }
     if (matches[active]) choose(matches[active]);
   });
   results.addEventListener("mousedown", (e) => e.preventDefault()); // keep focus while clicking
@@ -889,13 +997,16 @@
 
   aForm.addEventListener("submit", (e) => {
     e.preventDefault();
+    const text = aArea.value.trim();
+    const local = text && !pendingPoint ? find(text).find((x) => !x.item) : null;
+    // full postcodes and addresses: look them up exactly (postcodes.io / address search)
+    if (text && !pendingPoint && (FULL_PC.test(text) || !local)) {
+      lookupRemote(text).then((l) => l[0] || local, () => local).then((m) => submitAlert(m ? { name: m.name, at: m.at } : null));
+    } else submitAlert(pendingPoint ? { name: text, at: pendingPoint } : local ? { name: local.name, at: local.at } : null);
+  });
+
+  function submitAlert(place) {
     let ok = true;
-    let place = null;
-    if (pendingPoint) place = { name: aArea.value.trim(), at: pendingPoint };
-    else if (aArea.value.trim()) {
-      const m = find(aArea.value).find((x) => !x.item);
-      if (m) place = { name: m.name, at: m.at };
-    }
     areaErr.hidden = !!place;
     if (!place) { areaErr.textContent = aArea.value.trim() ? "We couldn't find that. Try a full postcode like S11 8YL." : "Enter your postcode or area."; ok = false; }
     const email = aEmail.value.trim();
@@ -919,7 +1030,7 @@
     aForm.hidden = true; done.hidden = false;
     renderMine();
     done.querySelector("button").focus();
-  });
+  }
 
   dlg.addEventListener("click", (e) => {
     const rm = e.target.closest("[data-remove]");

@@ -27,10 +27,22 @@ subscribes to the Street Manager live feed (free, needs DfT registration) and an
 The live requests don't work inside the Claude artifact preview (it blocks outside requests);
 open `index.html` locally instead.
 
+## Search
+
+Search finds any address, street, place or postcode in the UK:
+- full postcodes: [postcodes.io](https://postcodes.io) (exact location, free)
+- addresses, streets and places: [Photon](https://photon.komoot.io), a free search over OpenStreetMap
+- postcode areas and towns: `data/uk-places.js`, so they still work offline
+
+Photon and postcodes.io are free public services with fair-use limits. Before launch, move to a paid
+geocoder (e.g. OS Places, Mapbox, or self-hosted Photon).
+
 ## Map
 
 The app uses real OpenStreetMap map tiles, so you can browse anywhere in the UK. If the tiles
 can't load, it falls back to the sketched Sheffield map (`data/sheffield-detail.json`).
+The layers button (top right) switches between Standard (OpenStreetMap), Light (CARTO),
+Satellite (Esri World Imagery) and Terrain (OpenTopoMap). The choice is remembered.
 
 ## Run it
 

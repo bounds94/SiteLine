@@ -21,7 +21,7 @@
 
   <form id="search" class="search" role="search" autocomplete="off">
     <span class="search-icon" aria-hidden="true">⌕</span>
-    <input id="q" type="search" placeholder="Postcode, street or town" aria-label="Search postcode, address or city"
+    <input id="q" type="search" placeholder="Address, postcode or town" aria-label="Search postcode, address or city"
       aria-autocomplete="list" aria-controls="results" enterkeyhint="search">
     <button type="button" id="q-clear" class="search-clear" aria-label="Clear search" hidden>×</button>
     <button type="button" id="filter-btn" class="filter-btn" aria-expanded="false" aria-controls="filter-panel" aria-label="Filter what's shown">
@@ -31,6 +31,11 @@
     <div id="filter-panel" class="filter-panel" role="group" aria-label="Show on map" hidden></div>
     <ul id="results" class="results" role="listbox" hidden></ul>
   </form>
+
+  <button type="button" id="layers-btn" class="layers-btn" aria-expanded="false" aria-controls="layers-panel" aria-label="Map style">
+    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2 1.5 6.5 10 11l8.5-4.5L10 2Z" fill="currentColor"/><path d="m3.2 9.6-1.7.9L10 15l8.5-4.5-1.7-.9L10 13.2 3.2 9.6Z" fill="currentColor" opacity=".65"/><path d="m3.2 13.6-1.7.9L10 19l8.5-4.5-1.7-.9L10 17.2l-6.8-3.6Z" fill="currentColor" opacity=".4"/></svg>
+  </button>
+  <div id="layers-panel" class="layers-panel" role="group" aria-label="Map style" hidden></div>
 
   <ul id="keystrip" class="keystrip" aria-label="Map key"></ul>
 
