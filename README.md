@@ -72,7 +72,7 @@ Then open http://localhost:8000.
 
 | File | What it does |
 |---|---|
-| `index.html` | Page layout: top bar, layer filters, map, detail panel, ad banner |
+| `index.html` | Page layout: top bar, search, filters, map, detail panel |
 | `styles.css` | Styling; detail panel is a sidebar on desktop and a bottom sheet on phones |
 | `app.js` | Map, lines and pins, countdowns, progress bars, filters, "Near me" |
 | `data/rw/` | Roadworks and building-licence area files (`index.js` lists them) |
@@ -101,17 +101,16 @@ decision dates. For real data, swap the offsets for actual ISO dates.
 4. **Map tiles** – the prototype uses the public OpenStreetMap tile server, which is fine
    for testing but not allowed for heavy app traffic. Switch to MapTiler, Stadia or
    self-hosted Protomaps before launch.
-5. **Ads** – replace the placeholder in `index.html` with an ad network tag (or a direct
-   local sponsor). It already hides while the detail panel is open and the map controls are
-   kept away from it, to avoid accidental clicks. A UK cookie consent banner is needed for
-   personalised ads.
+5. **Ads (later)** – removed for launch, so SiteLine counts as a non-commercial project on
+   the free map and planning services. Before adding ads or sponsors, move the maps to a paid
+   plan or self-hosted Protomaps, and add a UK cookie consent banner for personalised ads.
 6. **Search** – `data/uk-places.js` holds every UK postcode district and sector plus
    1,752 towns and cities, averaged from ONSPD (Feb 2026) and OS Open Names (Open Government
    Licence; extracted from the `uk-address-lookup` npm package's bundled data). Full postcodes
    resolve to their sector, within a few hundred metres. For exact addresses in the live
    version, use postcodes.io (free) or a geocoder such as OS Places.
-7. **Alerts** – the sign-up form works, but in the demo it only saves to the browser and
-   sends nothing. Live version: store sign-ups on a server, send a confirmation email
+7. **Alerts (later)** – the email sign-up was removed so no personal data is collected for
+   now (no privacy policy or data storage needed). To bring it back (it's in the git history): store sign-ups on a server, send a confirmation email
    (double opt-in), email new works inside each radius (e.g. via Postmark or Resend), add a
    one-click unsubscribe link, and publish a privacy notice (UK GDPR).
 

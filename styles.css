@@ -677,3 +677,11 @@ body.panel-open .leaflet-bottom { bottom: 0; }
 .intro-card { z-index: 1; }
 .search-icon, .search-clear, .filter-btn { z-index: 2; }
 @media (max-width: 700px) { .panel { background: rgba(255, 255, 255, .86); } }
+
+/* no ad bar or alerts button for now: map and cards use the full height */
+:root { --ad-h: 0px; }
+.loader { bottom: 14px; }
+@media (max-width: 1000px) { .loader { bottom: 14px; } }
+@media (max-width: 700px) { .loader { bottom: 12px; left: 12px; } }
+.toast, body.panel-open .toast { bottom: 20px; }
+.leaflet-bottom { bottom: 0; }

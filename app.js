@@ -684,7 +684,6 @@
           ${fact("Highway authority", item.auth)}
           ${fact("Permit number", item.ref)}
         </dl>
-        <button class="cta" data-action="alert">🔔 Alert me about works near here</button>
         ${moreInfo(item)}`;
     }
 
@@ -702,7 +701,6 @@
           ${fact("Traffic control", item.tm)}
           ${fact("Licence number", item.licence)}
         </dl>
-        <button class="cta" data-action="alert">🔔 Alert me about works near here</button>
         <div class="note">Dates are the licence dates. The building work itself may run longer.</div>
         ${moreInfo(item)}`;
     }
@@ -745,7 +743,6 @@
         ${fact("Decision", item.status !== "pending" ? item.decision : null)}
       </dl>
       ${item.status === "pending" && item.commentUrl ? `<a class="cta" href="${esc(item.commentUrl)}" target="_blank" rel="noopener">Comment on the council website ↗</a>` : ""}
-      <button class="cta ${item.status === "pending" && item.commentUrl ? "secondary" : ""}" data-action="alert">🔔 Alert me about applications near here</button>
       ${moreInfo(item)}`;
   }
 
@@ -1061,7 +1058,7 @@
       if (near === null) return; // a newer search took over
       toast(near
         ? `${near} thing${near === 1 ? "" : "s"} happening within ${dist} of ${m.name}`
-        : `Nothing found within ${dist} of ${m.name} right now. Tap “Alert me” to hear when something starts.`, 5500);
+        : `Nothing found within ${dist} of ${m.name} right now.`, 5500);
     });
   }
 
@@ -1098,94 +1095,4 @@
   clearBtn.addEventListener("click", clearSearch);
   document.addEventListener("click", (e) => { if (!form.contains(e.target)) setShown(results, false); });
 
-  // ---------- email alerts ----------
-  // Demo: nothing is sent. Sign-ups are kept in this browser only.
-  // Live version: store sign-ups on a server, send a confirmation email (double opt-in),
-  // email new works inside each radius, and include a one-click unsubscribe link.
-  const dlg = document.getElementById("alerts");
-  const aForm = document.getElementById("alert-form");
-  const aArea = document.getElementById("a-area"), aEmail = document.getElementById("a-email");
-  const aRadius = document.getElementById("a-radius");
-  const areaErr = document.getElementById("a-area-err"), emailErr = document.getElementById("a-email-err");
-  const done = document.getElementById("alert-done"), mine = document.getElementById("my-alerts");
-  const KEY = "siteline-alerts";
-  let pendingPoint = null, lastFocus = null;
-
-  const loadAlerts = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { return []; } };
-  const saveAlerts = (list) => { try { localStorage.setItem(KEY, JSON.stringify(list)); } catch (e) { /* storage unavailable */ } };
-  const typeNames = { closure: "road closures", roadworks: "roadworks", construction: "building sites", planning: "planning applications" };
-
-  function renderMine() {
-    const list = loadAlerts();
-    mine.hidden = !list.length;
-    document.getElementById("my-alerts-list").innerHTML = list.map((a, i) =>
-      `<li><span>${esc(a.area)} · ${a.radius >= 1000 ? a.radius / 1000 + " km" : a.radius + " m"}<small>${esc(a.email)}</small></span>
-         <button type="button" data-remove="${i}">Remove</button></li>`).join("");
-  }
-
-  function openAlerts(prefill) {
-    lastFocus = document.activeElement;
-    pendingPoint = prefill && prefill.at ? prefill.at : null;
-    aArea.value = prefill ? prefill.name : lastPlace ? lastPlace.name : "";
-    if (prefill && prefill.at) pendingPoint = prefill.at;
-    areaErr.hidden = emailErr.hidden = true;
-    aForm.hidden = false; done.hidden = true;
-    renderMine();
-    setShown(dlg, true);
-    (aArea.value ? aEmail : aArea).focus();
-  }
-  function closeAlerts() { setShown(dlg, false); if (lastFocus) lastFocus.focus(); }
-
-  aArea.addEventListener("input", () => (pendingPoint = null));
-
-  aForm.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const text = aArea.value.trim();
-    const local = text && !pendingPoint ? find(text).find((x) => !x.item) : null;
-    // full postcodes and addresses: look them up exactly (postcodes.io / address search)
-    if (text && !pendingPoint && (FULL_PC.test(text) || !local)) {
-      lookupRemote(text).then((l) => l[0] || local, () => local).then((m) => submitAlert(m ? { name: m.name, at: m.at } : null));
-    } else submitAlert(pendingPoint ? { name: text, at: pendingPoint } : local ? { name: local.name, at: local.at } : null);
-  });
-
-  function submitAlert(place) {
-    let ok = true;
-    areaErr.hidden = !!place;
-    if (!place) { areaErr.textContent = aArea.value.trim() ? "We couldn't find that. Try a full postcode like S11 8YL." : "Enter your postcode or area."; ok = false; }
-    const email = aEmail.value.trim();
-    const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
-    emailErr.hidden = emailOk;
-    if (!emailOk) { emailErr.textContent = email ? "That email doesn't look right." : "Enter your email address."; ok = false; }
-    const types = [...aForm.querySelectorAll(".types input:checked")].map((c) => c.value);
-    if (ok && !types.length) { emailErr.hidden = false; emailErr.textContent = "Pick at least one thing to be told about."; ok = false; }
-    if (!ok) return (place ? aEmail : aArea).focus();
-
-    const radius = +aRadius.value;
-    const list = loadAlerts();
-    list.push({ area: place.name, lat: place.at.lat, lng: place.at.lng, radius, types, email, created: new Date().toISOString() });
-    saveAlerts(list);
-
-    const near = allItems().filter((i) => types.includes(i.type) && centreOf(i).distanceTo(place.at) <= radius).length;
-    const dist = radius >= 1000 ? radius / 1000 + " km" : radius + " m";
-    document.getElementById("alert-done-text").textContent =
-      `We'd email ${email} about ${types.map((t) => typeNames[t]).join(", ")} within ${dist} of ${place.name}.` +
-      (near ? ` There ${near === 1 ? "is" : "are"} already ${near} on the map in that area.` : "");
-    aForm.hidden = true; done.hidden = false;
-    renderMine();
-    done.querySelector("button").focus();
-  }
-
-  dlg.addEventListener("click", (e) => {
-    const rm = e.target.closest("[data-remove]");
-    if (rm) { const list = loadAlerts(); list.splice(+rm.dataset.remove, 1); saveAlerts(list); return renderMine(); }
-    if (e.target.closest('[data-alerts="close"]') || e.target === dlg) closeAlerts();
-  });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && isShown(dlg)) closeAlerts(); });
-  document.getElementById("alert-fab").addEventListener("click", () => openAlerts());
-
-  // "Alert me" buttons inside the detail panel use the same sign-up, centred on that item
-  body.addEventListener("click", (e) => {
-    const btn = e.target.closest('[data-action="alert"]');
-    if (btn && selected) openAlerts({ name: selected.title, at: centreOf(selected) });
-  });
 })();
