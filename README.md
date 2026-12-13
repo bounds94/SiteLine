@@ -150,3 +150,11 @@ view, in small square chunks ("tiles"), and caches what it has already seen.
    the app shows the last area instantly while fresh data loads.
 6. **Alerts:** run on the server. When new items arrive, match them against each
    subscriber's saved point and radius (a PostGIS query) and send emails.
+
+## Guided tour
+
+First visit (or the **?** button) shows a welcome card, then "Show me around" runs a spotlight tour:
+the app blurs and dims, a glowing window moves from control to control (key, search, filters, map
+styles, a pin, zoom, Near me) and a glass card explains each one. Steps whose control isn't on screen
+(e.g. zoom on phones) are skipped. The last card lists where each kind of data comes from and how to
+check it. Code: "welcome card + guided tour" in `app.js`, "v11: guided tour" in `styles.css`.

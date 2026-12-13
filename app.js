@@ -795,21 +795,8 @@
     );
   });
 
-  // ---------- welcome screens ----------
+  // ---------- welcome card + guided tour ----------
   const intro = document.getElementById("intro");
-  const steps = intro.querySelectorAll(".intro-step");
-  const dots = intro.querySelectorAll(".dots span");
-  const nextBtn = intro.querySelector(".intro-next");
-  let step = 0;
-
-  function showStep(n) {
-    step = n;
-    steps.forEach((el, i) => (el.hidden = i !== n));
-    dots.forEach((d, i) => d.classList.toggle("on", i === n));
-    nextBtn.textContent = n === steps.length - 1 ? "Open the map" : "Next";
-    if (n > 0) nextBtn.focus();
-  }
-  function openIntro() { setShown(intro, true); showStep(0); }
   const introLoad = document.getElementById("intro-load");
   const showLoad = () => {
     introLoad.textContent = loadState.mode === "tiles" ? "✓ Map of the whole UK ready"
@@ -820,23 +807,173 @@
     introLoad.classList.toggle("ready", !!loadState.done);
   };
   loadState.listeners.push(showLoad); showLoad();
-  function closeIntro() {
-    setShown(intro, false);
-    try { localStorage.setItem("siteline-intro-seen", "1"); } catch (e) { /* storage unavailable */ }
+  const markSeen = () => { try { localStorage.setItem("siteline-intro-seen", "1"); } catch (e) { /* storage unavailable */ } };
+  function openIntro() {
+    close(); setFilterOpen(false); setLayersOpen(false); setShown(results, false);
+    setShown(intro, true);
+    setTimeout(() => intro.querySelector(".intro-next").focus(), 50);
   }
-
+  function closeIntro() { setShown(intro, false); markSeen(); }
   intro.addEventListener("click", (e) => {
     const a = e.target.closest("[data-intro]");
     if (a && a.dataset.intro === "skip") return closeIntro();
-    if (a && a.dataset.intro === "next") return step < steps.length - 1 ? showStep(step + 1) : closeIntro();
+    if (a && a.dataset.intro === "next") { closeIntro(); return setTimeout(startTour, 180); }
     if (e.target === intro) closeIntro();
   });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && isShown(intro)) closeIntro(); });
   document.getElementById("help").addEventListener("click", openIntro);
 
-  let seen = false;
-  try { seen = localStorage.getItem("siteline-intro-seen") === "1"; } catch (e) { /* storage unavailable */ }
-  if (!seen) openIntro();
+  // The tour blurs and dims the app, cuts a glowing window around one control at a time,
+  // and explains it in a glass card. It ends on where the data comes from.
+  const visible = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return r.width && r.height && getComputedStyle(el).visibility !== "hidden" ? el : null; };
+  const onScreenPin = () => {
+    const W = innerWidth, H = innerHeight;
+    let best = null, bestD = 1e9;
+    document.querySelectorAll("#map .pin, #map .cluster").forEach((el) => {
+      const r = el.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+      if (x < 60 || x > W - 60 || y < 170 || y > H - 120) return;
+      const d = Math.hypot(x - W * 0.6, y - H * 0.5);
+      if (d < bestD) { bestD = d; best = el; }
+    });
+    return best;
+  };
+  const months = (RW && RW.months || []).map((m) => new Date(m + "-01T00:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" }));
+  const rwWhen = months.length ? months[0] + (months.length > 1 ? " to " + months[months.length - 1] : "") : "recent months";
+  const TOUR = [
+    { target: () => visible(keyStrip), title: "Reading the map", html: `
+        <ul class="intro-key">
+          <li><i class="k k-closure"></i><span><b>Red line</b>: road closed</span></li>
+          <li><i class="k k-roadworks"></i><span><b>Dotted orange</b>: roadworks or lane closures</span></li>
+          <li><i class="k k-site">⚒</i><span><b>Blue square</b>: building work (scaffolding, hoardings, cranes)</span></li>
+          <li><i class="k k-plan">?</i><span><b>Round pin</b>: planning application. Purple is undecided, green approved, grey refused</span></li>
+        </ul>` },
+    { target: () => visible(q), title: "Search anywhere in the UK", text: "Type an address, postcode, street or town. SiteLine jumps there and checks every source for works nearby." },
+    { target: () => visible(fBtn), title: "Choose what you see", text: "Switch road closures, roadworks, building work or planning on and off. The numbers show how many are in view." },
+    { target: () => visible(lBtn), title: "Change the map style", text: "Pick Default, Detailed, Light (with parks in green), Satellite or Terrain. SiteLine remembers your choice." },
+    { target: onScreenPin, pad: 12, title: "Tap anything for the details", text: "See what it is, why it's happening, who's doing it and how many days are left, with a link to the official record." },
+    { target: () => visible(document.querySelector(".leaflet-control-zoom")), title: "Zoom out for the big picture",
+      text: "Zoom out and works group into bubbles. The coloured ring shows the mix, and tapping a bubble zooms in. You can go right out to the whole of England." },
+    { target: () => visible(document.getElementById("locate")), title: "What's near me?", text: "Jump to where you are. Your location stays on your device and is never sent to SiteLine." },
+    { target: () => null, wide: true, title: "Where the data comes from", html: `
+        <p class="tour-lead">Everything on SiteLine comes from official public records, and every item links back to its source so you can check it.</p>
+        <ul class="src-list">
+          <li><i class="sw sw-planning"></i><div><b>Planning applications</b>
+            <span>Each council's own planning register, collected by PlanIt. Loaded live every time you look, covering the last 90 days.</span>
+            <a href="https://www.planit.org.uk" target="_blank" rel="noopener">planit.org.uk ↗</a></div></li>
+          <li><i class="sw sw-closure"></i><div><b>Road closures and roadworks</b>
+            <span>Department for Transport <i>Street Manager</i>: the system councils and utility companies must use to get permission to work on a road. England only. This copy is from the ${esc(rwWhen)} records.</span>
+            <a href="https://opendata.manage-roadworks.service.gov.uk" target="_blank" rel="noopener">DfT open data ↗</a></div></li>
+          <li><i class="sw sw-construction"></i><div><b>Building work</b>
+            <span>Street Manager licences for scaffolding, hoardings, cranes and site compounds on the street.</span></div></li>
+          <li><i class="sw sw-map"></i><div><b>Map, addresses and postcodes</b>
+            <span>OpenStreetMap, Esri imagery, and postcodes from ONS and Royal Mail via postcodes.io.</span></div></li>
+        </ul>
+        <p class="tour-note"><b>How accurate is it?</b> Dates are what the council, utility company or applicant gave the authorities. Work can finish early or overrun and plans can change, so check the <b>More info</b> link on any item for the latest official record.</p>
+        <p class="version">${esc(document.querySelector("#intro .version").textContent)}</p>` }
+  ];
+
+  const tour = document.createElement("div");
+  tour.className = "tour"; tour.hidden = true;
+  tour.innerHTML = `
+    <div class="tour-veil"></div>
+    <div class="tour-ring" aria-hidden="true"></div>
+    <section class="tour-card" role="dialog" aria-modal="true" aria-labelledby="tour-title">
+      <div class="tour-top"><span class="tour-count"></span><button type="button" class="tour-skip">Skip tour</button></div>
+      <div class="tour-content"><h2 id="tour-title"></h2><div class="tour-body"></div></div>
+      <div class="tour-foot"><div class="tour-dots" aria-hidden="true"></div>
+        <button type="button" class="tour-back">Back</button><button type="button" class="tour-next intro-next">Next</button></div>
+    </section>`;
+  document.body.appendChild(tour);
+  const veil = tour.querySelector(".tour-veil"), ring = tour.querySelector(".tour-ring"), card = tour.querySelector(".tour-card");
+  let tourSteps = [], tourAt = 0, hole = null, tween = 0;
+
+  // dim + blur everything except a rounded window (an SVG mask with a hole in it)
+  function paintHole(r) {
+    const W = innerWidth, H = innerHeight;
+    let d = `M0 0H${W}V${H}H0Z`;
+    if (r && r.w > 1 && r.h > 1) {
+      const k = Math.min(r.rad, r.w / 2, r.h / 2);
+      d += `M${r.x + k} ${r.y}H${r.x + r.w - k}A${k} ${k} 0 0 1 ${r.x + r.w} ${r.y + k}V${r.y + r.h - k}A${k} ${k} 0 0 1 ${r.x + r.w - k} ${r.y + r.h}` +
+        `H${r.x + k}A${k} ${k} 0 0 1 ${r.x} ${r.y + r.h - k}V${r.y + k}A${k} ${k} 0 0 1 ${r.x + k} ${r.y}Z`;
+    }
+    const url = `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='${W}' height='${H}'><path fill-rule='evenodd' d='${d}'/></svg>`)}")`;
+    veil.style.webkitMaskImage = veil.style.maskImage = url;
+    if (r && r.w > 1) Object.assign(ring.style, { left: r.x + "px", top: r.y + "px", width: r.w + "px", height: r.h + "px", borderRadius: r.rad + "px", opacity: 1 });
+    else ring.style.opacity = 0;
+  }
+  function moveHole(to) {
+    const from = hole || (to ? { x: to.x + to.w / 2, y: to.y + to.h / 2, w: 0, h: 0, rad: to.rad } : null);
+    hole = to;
+    cancelAnimationFrame(tween);
+    if (reduceMotion || !from || !to) { paintHole(to); return; }
+    const t0 = performance.now(), dur = 520;
+    const ease = (t) => 1 - Math.pow(1 - t, 4);
+    const step = (now) => {
+      const t = Math.min(1, (now - t0) / dur), e = ease(t), mix = (a, b) => a + (b - a) * e;
+      paintHole({ x: mix(from.x, to.x), y: mix(from.y, to.y), w: mix(from.w, to.w), h: mix(from.h, to.h), rad: mix(from.rad, to.rad) });
+      if (t < 1) tween = requestAnimationFrame(step);
+    };
+    tween = requestAnimationFrame(step);
+  }
+  function rectFor(el, pad) {
+    const b = el.getBoundingClientRect(), p = pad == null ? 8 : pad;
+    const rad = parseFloat(getComputedStyle(el).borderRadius) || 10;
+    return { x: b.x - p, y: b.y - p, w: b.width + p * 2, h: b.height + p * 2, rad: Math.min(rad + p, 28) };
+  }
+  function placeCard(r) {
+    const W = innerWidth, H = innerHeight, m = 12;
+    card.classList.toggle("wide", !!tourSteps[tourAt].wide);
+    const cw = card.offsetWidth, ch = card.offsetHeight;
+    let x, y;
+    if (!r) { x = (W - cw) / 2; y = Math.max(m, (H - ch) / 2); }
+    else {
+      x = Math.min(Math.max(m, r.x + r.w / 2 - cw / 2), W - cw - m);
+      if (r.y + r.h + 14 + ch <= H - m) y = r.y + r.h + 14;
+      else if (r.y - 14 - ch >= m) y = r.y - 14 - ch;
+      else y = r.y + r.h / 2 < H / 2 ? H - ch - m : m;
+    }
+    card.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  }
+  function showTourStep(i) {
+    tourAt = i;
+    const s = tourSteps[i], el = s.target(), r = el ? rectFor(el, s.pad) : null;
+    tour.querySelector(".tour-count").textContent = `${i + 1} of ${tourSteps.length}`;
+    tour.querySelector("#tour-title").textContent = s.title;
+    tour.querySelector(".tour-body").innerHTML = s.html || `<p>${esc(s.text)}</p>`;
+    tour.querySelector(".tour-dots").innerHTML = tourSteps.map((_, k) => `<span class="${k === i ? "on" : ""}"></span>`).join("");
+    tour.querySelector(".tour-back").hidden = i === 0;
+    const last = i === tourSteps.length - 1;
+    tour.querySelector(".tour-next").textContent = last ? "Start exploring" : "Next";
+    tour.querySelector(".tour-skip").hidden = last;
+    const content = tour.querySelector(".tour-content");
+    content.classList.remove("swap"); void content.offsetWidth; content.classList.add("swap");
+    tour.classList.toggle("no-target", !r);
+    moveHole(r);
+    placeCard(r);
+    tour.querySelector(".tour-next").focus({ preventScroll: true });
+  }
+  function startTour() {
+    close(); setFilterOpen(false); setLayersOpen(false); setShown(results, false);
+    tourSteps = TOUR.filter((s, k) => k === TOUR.length - 1 || s.target());
+    hole = null; tour.hidden = false; tour.classList.remove("leaving");
+    card.style.transition = "none"; showTourStep(0);
+    requestAnimationFrame(() => (card.style.transition = ""));
+    markSeen();
+  }
+  function endTour() { cancelAnimationFrame(tween); setShown(tour, false); }
+  tour.addEventListener("click", (e) => {
+    if (e.target.closest(".tour-skip")) return endTour();
+    if (e.target.closest(".tour-back")) return showTourStep(Math.max(0, tourAt - 1));
+    if (e.target.closest(".tour-next")) return tourAt < tourSteps.length - 1 ? showTourStep(tourAt + 1) : endTour();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (tour.hidden || tour.classList.contains("leaving")) return;
+    if (e.key === "Escape") endTour();
+    else if (e.key === "ArrowRight") tour.querySelector(".tour-next").click();
+    else if (e.key === "ArrowLeft" && tourAt > 0) showTourStep(tourAt - 1);
+  });
+  addEventListener("resize", () => { if (!tour.hidden) { const s = tourSteps[tourAt], el = s.target(); const r = el ? rectFor(el, s.pad) : null; hole = r; paintHole(r); placeCard(r); } });
+
 
   // ---------- search ----------
   // Postcodes (districts + sectors) and towns: data/uk-places.json, derived from ONSPD + OS Open Names.
@@ -1095,4 +1232,9 @@
   clearBtn.addEventListener("click", clearSearch);
   document.addEventListener("click", (e) => { if (!form.contains(e.target)) setShown(results, false); });
 
+
+  // first visit: welcome card (declared last so every control above exists)
+  let seen = false;
+  try { seen = localStorage.getItem("siteline-intro-seen") === "1"; } catch (e) { /* storage unavailable */ }
+  if (!seen) openIntro();
 })();
